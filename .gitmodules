@@ -1,0 +1,3 @@
+[submodule "third_party/codixel"]
+	path = third_party/codixel
+	url = https://github.com/mankidev/codixel
