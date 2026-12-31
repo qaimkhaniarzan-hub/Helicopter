@@ -211,7 +211,7 @@ const DUST_PIVOT = { x: DUST_W / 2, y: DUST_H / 2 };
 
 // Cool grey exhaust smoke (cool shade, warm lit top) and warm ground dust.
 const SMOKE_RAMP = P.hueRamp(5, { hue: 214, shift: 26, sat: 0.14, satDrop: 0.06, light: [0.36, 0.94] });
-const DUST_RAMP = P.hueRamp(5, { hue: 34, shift: 18, sat: 0.32, satDrop: 0.14, light: [0.44, 0.9] });
+const DUST_RAMP = P.hueRamp(5, { hue: 38, shift: 16, sat: 0.2, satDrop: 0.1, light: [0.52, 0.95] });
 
 function rampRgba(ramp, idx, alpha) {
   const [r, g, b] = P.unpack(ramp[idx]);
@@ -263,7 +263,7 @@ function dustFrame(k) {
   const cx = DUST_W / 2, cy = DUST_H / 2;
   const rx = P.lerp(9, 42, P.ease.out(u));
   const ry = rx * 0.25;
-  const A = P.lerp(0.74, 0.18, u);
+  const A = P.lerp(0.8, 0.22, u);
   for (let y = 0; y < DUST_H; y++) {
     for (let x = 0; x < DUST_W; x++) {
       const nx = (x + 0.5 - cx) / rx, ny = (y + 0.5 - cy) / ry;

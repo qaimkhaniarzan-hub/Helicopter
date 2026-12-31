@@ -20,6 +20,8 @@ this sheet and must be produced through the Codixel pipeline in
 | Rotor overlay frame | 44 x 10, pivot (22, 5); hub centre in body = (29, 3) |
 | Blur tilt-ladder frame | 100 x 64, same pivot as the body tilt ladder |
 | Shadow sprite | 48 x 12 dithered ellipse |
+| Dust ring frame | 96 x 26, pivot (48, 13) = ground contact point under the craft |
+| Smoke puff frame | 10 x 10, pivot (5, 5) |
 | Tray icon | 16 x 16 (14 x 14 mini design + 1 px outline), plus `tray-icon@2x.png` 32 x 32 |
 | Screen scale | integer K = 3 (logical desktop pixels per sprite pixel) |
 | Device-pixel scaling | renderer multiplies K by `devicePixelRatio` |
@@ -58,12 +60,24 @@ this sheet and must be produced through the Codixel pipeline in
   shown.
 - Ground shadow: 48 x 12 dithered ellipse on the work-area bottom, fading
   from alpha 0.92 on the pad to 0.50 at 3.2 m altitude.
+- Skid compression: no separate frame; the body sprite (with rotor mast)
+  dips toward the ground on touchdown from the renderer's gear spring
+  (docs/PHYSICS.md), quantised to whole device pixels (max ~1.1 sprite px).
+- Dust ring: 6 translucent frames (`dust-ring-0..5.png`, 96 x 26, pivot
+  (48, 13)) of an ellipse on the ground plane expanding from rx 9 to 42 px
+  (ry = rx / 4) while thinning and fading (alpha 0.8 -> 0.22). Warm sand
+  ramp (`DUST_RAMP`, `P.hueRamp` hue 38), ragged angular lobes on the
+  leading edge, a sparse Bayer-dithered trailing wake and loose flecks just
+  ahead of the front.
+- Exhaust smoke: 5 translucent puffs (`smoke-0..4.png`, 10 x 10, pivot
+  (5, 5)) growing from radius 2.2 to 4.6 px and fading (alpha 0.8 -> 0.2).
+  Cool grey ramp (`SMOKE_RAMP`, `P.hueRamp` hue 214), lit from the top-left,
+  Bayer-dithered rim and mottled body so it reads as soft smoke.
 - Tray icon: a 14 x 14 mini helicopter (rotor bar, hub, mast, cowl, cabin
   with two glass pixels, boom, orange stripe, struts, skid) shaded from the
   same `BODY` / `GLASS` / `ACCENT` / `DARK` ramps and outlined with `OUTLINE`
   through Codixel; saved at 16 x 16 and 2x (32 x 32).
-- Planned (not built yet): tail-rotor frames, skid compression on touchdown,
-  dust ring / exhaust smoke effects.
+- Planned (not built yet): tail-rotor frames, optional SFX.
 
 ## Motion rules (Codixel "Real physics")
 

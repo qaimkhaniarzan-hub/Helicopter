@@ -9,8 +9,9 @@ under `assets/generated/` with a `manifest.json`.
 1. `node tools/art/build-sprites.js` — builds the base sprite and resets
    `assets/generated/manifest.json`.
 2. `node tools/art/build-anim.js` — builds the animation layers (body, tilt
-   ladder, rotor frames, blur tilt ladder, shadow) and the tray icon, and
-   extends the manifest. `npm run art` runs both scripts in order.
+   ladder, rotor frames, blur tilt ladder, shadow), the tray icon and the FX
+   frames (dust ring, exhaust smoke), and extends the manifest. `npm run art`
+   runs both scripts in order.
 3. `node tools/art/checks.js` (`npm run art:check`) — validates every generated
    PNG against the manifest and the style rules (dimensions, anchors, palette
    size, edge check). Exits non-zero on failure.
@@ -53,11 +54,20 @@ under `assets/generated/` with a `manifest.json`.
   - `tray-icon.png`, `tray-icon@2x.png` — 16x16 tray icon (a 14x14
     hand-authored mini helicopter in `ICON_ROWS` outlined to 16x16 with
     `P.outline`) and its 2x 32x32 copy for high-DPI taskbars.
+  - `dust-ring-0..5.png` — 96x26 translucent rotor-wash ground rings, pivot
+    (48, 13). Procedural density fields in `dustFrame(k)` (ellipse expanding
+    rx 9 -> 42 px, angular lobes, trailing wake, loose flecks) with Bayer
+    dithering (`P.bt`) and the warm `DUST_RAMP` hue ramp; per-pixel alpha.
+  - `smoke-0..4.png` — 10x10 translucent exhaust puffs, pivot (5, 5).
+    Lumpy radial puffs in `smokeFrame(k)` (radius 2.2 -> 4.6 px, dithered
+    rim and mottle) with the cool `SMOKE_RAMP` hue ramp; per-pixel alpha.
   The script extends `manifest.json` with `heli_body`, `heli_tilt`, `rotor`,
-  `rotor_blur_tilt`, `shadow` and `tray_icon`, and writes review sheets and
-  previews (`tools/art/out/_tilt-sheet.png`, `_rotor-sheet.png`,
-  `_tray-icon-8x.png`, `_tray-icon-2x-4x.png`).
+  `rotor_blur_tilt`, `shadow`, `tray_icon`, `smoke` and `dust_ring`
+  (the two FX entries carry `translucent: true`), and writes review sheets
+  and previews (`tools/art/out/_tilt-sheet.png`, `_rotor-sheet.png`,
+  `_fx-sheet.png`, `_tray-icon-8x.png`, `_tray-icon-2x-4x.png`).
 - `tools/art/checks.js` (`npm run art:check`) — validates the manifest and
   every PNG (size, colour count 8..24, dominant colour share <= 50%,
   `P.edgeCheck`, anchor/hitbox/pivot bounds, full frame lists including
-  nested frame objects, and `at2x` files at double size).
+  nested frame objects, `translucent` FX frames must contain both clear and
+  semi-transparent pixels, and `at2x` files at double size).

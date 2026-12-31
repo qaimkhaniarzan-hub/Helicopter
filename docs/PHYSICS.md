@@ -56,7 +56,7 @@ One state update per fixed sim step, before `sim.step(dt)`. Modes:
 | `spoolup` | parked, governor on, collective 0 (no lift) | `omega >= 0.96 * omega_hover` |
 | `takeoff` | autopilot climbs to a point above the pad at mid cruise altitude | within 0.35 m and 0.4 m/s |
 | `cruise` | autopilot flies to random targets, holding a hover at each | after `leg` targets (3..5) complete -> `landing` |
-| `landing` | autopilot flies to a pad inside the screen and aims `touchdown_press` below the skid line | grounded, `|vx| < 0.3`, `|vy| < 0.25`, skid line for 0.6 s |
+| `landing` | approach: autopilot hovers at `flare_alt` above the pad; flare: the aim point descends at `flare_sink` to `touchdown_press` below the skid line; touchdown: keeps pressing the skids | grounded, `|vx| < 0.3`, `|vy| < 0.25`, skid line for 0.6 s |
 | `spindown` | parked, collective 0, governor off | `omega <= 0.8 rad/s` -> `rest` |
 
 Targets: cruise x is picked on the far half of the work area relative to the
@@ -66,9 +66,30 @@ Randomness is a seeded `mulberry32` PRNG: deterministic in tests, seeded from
 the clock in the renderer. On window resize, `onBoundsChanged()` pulls the
 active target back inside the new bounds.
 
-A full cycle takes roughly 36 s: initial rest 2 s, spool-up ~3.9 s, takeoff
-~2.8 s, 3-5 cruise legs of ~2-3 s plus 1.2-2.8 s holds, landing ~4 s,
-spin-down ~8 s, then a 3-6 s rest.
+**Landing sequence (`landPhase`).** `landing` runs three phases:
+
+1. `approach` — fly to the pad and hover `flare_alt` (0.55 m) above the skid
+   line. When within `flare_align_x` (0.2 m) horizontally, `flare_align_alt`
+   (0.1 m) vertically and `flare_align_speed` (0.35 m/s) the flare starts.
+2. `flare` — the vertical aim point starts at the current height and is
+   lowered at `flare_sink` (0.36 m/s) until it sits `touchdown_press` below
+   the skid line. The autopilot tracks the moving aim point, so the descent
+   is a steady gentle sink instead of a dive at a below-ground point; touch-
+   down occurs at ~0.32 m/s, below `GROUND.impactSpeed`, so the skids settle
+   without bouncing.
+3. `touchdown` — the aim point stays `touchdown_press` below the line while
+   the skids press down; the settle timer (0.6 s grounded and slow) then
+   moves to `spindown`.
+
+When manual control hands back near the pad (`resumeFromGrab()`, see below)
+the phase is chosen from the current height: on the skids -> `touchdown`,
+up to `flare_alt + 0.05` -> `flare` starting from the current height, higher
+-> `approach`.
+
+A full cycle takes roughly 39 s: initial rest 2 s, spool-up ~3.9 s, takeoff
+~2.9 s, 3-5 cruise legs of ~2-3 s plus 1.2-2.8 s holds, landing ~5 s
+(approach ~1.7 s, flare ~1.6 s, settle 0.6 s), spin-down ~7.8 s, then a
+3-6 s rest.
 
 ## Manual control and interaction (Increment 6)
 
@@ -112,6 +133,42 @@ mid altitude, then cruise).
   the fixed-step loop and ends pilot mode) and quits the app. The tray icon
   shows the mini helicopter from `tray-icon.png`.
 
+## Visual effects (Increment 7, renderer only)
+
+Effects never feed back into the flight model: they read the sim state and
+drive renderer-side springs/particles/frames.
+
+- **Skid gear compression.** A damped spring in sprite pixels,
+  `c'' = -k (c - eq) - d c'` with `k = 900 1/s^2` (30 rad/s) and `d = 30 1/s`
+  (ratio 0.5), stepped at the 120 Hz sim rate. On the ground the static sag
+  is `eq = skid_sag * clamp(1 - T/(m g), 0, 1)` (0.45 px fully loaded), so the
+  body settles while parked and rises as thrust takes the weight. On
+  touchdown the spring gets a velocity kick `sink * skid_kick` (0.3 px per
+  m/s), capped at `skid_max` 1.1 px. The body and rotor are drawn shifted
+  down by `round(c * K)` device pixels (so the dip is crisp, whole pixels).
+- **Rotor-wash dust ring.** Wash strength
+  `w = clamp(1 - alt / dust_alt, 0, 1) * clamp((omega - dust_omega) / 16,
+  0, 1)` with `dust_alt = 0.65 m` above the skid line and `dust_omega = 14
+  rad/s`. A touchdown with the rotor turning starts a burst ring
+  (`dust_touch_time` 0.5 s, strength `0.6 + 0.5 * sink`, clamped to 1). While
+  `w >= dust_wash` (0.35) the ring loops (`dust_ring_time` 0.65 s per pass,
+  strength `0.4 + 0.6 * (w - dust_wash)/0.45` capped at 1), so dust rolls
+  out from under the craft during takeoff, low hover and the landing flare,
+  and keeps blowing over the pad after touchdown until the rotor spools
+  down past the wash threshold. The 6-frame ring is drawn centred on the
+  ground line under the craft.
+- **Exhaust smoke.** Puffs spawn from the exhaust port 5 sprite px behind
+  and 5 px below the mast base (0.10 m back, 0.10 m down), mirrored by
+  heading and rotated by tilt. Emission is `smoke_rate * power * pitch`, with
+  `power = clamp((omega - smoke_omega) / (omega_hover - smoke_omega), 0, 1.15)`
+  and `pitch = 0.55 + 0.45 * clamp(u / 1.1, 0, 1)`, capped at 48 particles.
+  Spawn velocity is the backward body axis (`-heading` rotated by tilt) times
+  `smoke_vx * (0.65 + 0.5 * power)` plus a downward kick `smoke_vy = -0.45
+  m/s` and +-0.45 m/s spread. Puffs feel drag `exp(-smoke_drag dt)`
+  (`smoke_drag = 2.2 1/s`, terminal rise `smoke_buoyancy = 0.5 m/s`) and live
+  `smoke_life = 0.95 s` (x 0.75..1.25). Each puff runs through the 5 smoke
+  frames over its life with a short fade-in and a quadratic fade-out.
+
 ## Animation mapping (renderer)
 
 These mappings depend only on the sim state, so they are identical whether
@@ -152,6 +209,8 @@ the autopilot, a drag-grab or arrow-key piloting is in command.
 | behaviour margins (edge / top) | 0.9 m / 0.45 m |
 | behaviour cruise minimum altitude above skid line | 1.5 m |
 | behaviour landing drift / touchdown press | 1.8 m / 0.12 m |
+| behaviour landing flare altitude / sink rate | 0.55 m / 0.36 m/s |
+| behaviour landing flare alignment x / alt / speed | 0.2 m / 0.1 m / 0.35 m/s |
 | behaviour settle time / speed thresholds | 0.6 s / 0.3 m/s horiz, 0.25 m/s vert |
 | rotor visual bands (stop / blur start / blur end) | 0.6 / 10 / 22 rad/s |
 | grab spring stiffness / damping / ground friction | 110 1/s^2 / 15 1/s / 8 1/s |
@@ -162,6 +221,12 @@ the autopilot, a drag-grab or arrow-key piloting is in command.
 | pilot vertical damping / accel clamp | 3.0 1/s / 5.0 m/s^2 |
 | pilot hand-back pad margin / speed | 0.45 m above skid line / 2.0 m/s |
 | pilot arming delay / hotkey | 700 ms / Ctrl+Alt+P |
+| skid gear sag / kick / max / spring / damping | 0.45 px / 0.3 px per m/s / 1.1 px / 900 1/s^2 / 30 1/s |
+| dust wash altitude / min rotor speed / wash threshold | 0.65 m / 14 rad/s / 0.35 |
+| dust ring pass / touchdown burst | 0.65 s / 0.5 s |
+| smoke min rotor speed / emission rate / max puffs | 12 rad/s / 9 /s / 48 |
+| smoke life / jet speed / downward kick / drag / buoyancy / spread | 0.95 s / 1.5 m/s / 0.45 m/s / 2.2 1/s / 0.5 m/s / 0.45 m/s |
+| exhaust port (sprite px from mast base) | (-5, +5) |
 | world scale | 0.02 m per sprite px (at K=3: 150 logical px per m; a 1536 px desktop is ~10.2 m wide) |
 
 These are mirrored in `src/config.js`. Any tuning change must update both
