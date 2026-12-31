@@ -14,7 +14,7 @@ function run(sim, seconds) {
 const BIG = { minX: 0, maxX: 1000, minY: CFG.SKID_DROP, maxY: 2000 };
 
 test("hover trim: rotor at OMEGA_HOVER balances weight with zero velocity", () => {
-  const sim = createSim({ auto: false, omega: CFG.OMEGA_HOVER, u: 1, theta: 0, x: 5, y: 2, bounds: BIG });
+  const sim = createSim({ auto: false, governor: true, omega: CFG.OMEGA_HOVER, u: 1, theta: 0, x: 5, y: 2, bounds: BIG });
   run(sim, 2);
   assert.ok(Math.abs(sim.state.vy) < 1e-9, `vy drifted: ${sim.state.vy}`);
   assert.ok(Math.abs(sim.state.y - 2) < 1e-9, `y drifted: ${sim.state.y}`);
@@ -49,6 +49,7 @@ test("autopilot takes off from the ground and converges to hover at the target",
 test("tilt stays within MAX_TILT and terminal speed is ~12 m/s at cruise power", () => {
   const sim = createSim({
     auto: false,
+    governor: true,
     omega: CFG.OMEGA_HOVER,
     u: 1,
     theta: -CFG.MAX_TILT,

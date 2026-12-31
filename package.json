@@ -6,7 +6,7 @@
     "private":  true,
     "scripts":  {
                     "start":  "electron .",
-                    "art":  "node tools/art/build-sprites.js",
+                    "art":  "node tools/art/build-sprites.js && node tools/art/build-anim.js",
                     "art:check":  "node tools/art/checks.js",
                     "test":  "node --test tests/"
                 },

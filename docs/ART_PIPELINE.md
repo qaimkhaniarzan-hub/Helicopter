@@ -6,12 +6,16 @@ under `assets/generated/` with a `manifest.json`.
 
 ## Steps
 
-1. `node tools/art/build-sprites.js` — builds base sprites and writes PNGs.
-2. `node tools/art/checks.js` — validates every generated PNG against the
-   manifest and the style rules (dimensions, anchors, palette size, edge
-   check). Exits non-zero on failure.
-3. The renderer loads `assets/generated/manifest.json` and blits frames
-   using `x, y, w, h, anchorX, anchorY, scale`.
+1. `node tools/art/build-sprites.js` — builds the base sprite and resets
+   `assets/generated/manifest.json`.
+2. `node tools/art/build-anim.js` — builds the animation layers (body, tilt
+   ladder, rotor frames, blur tilt ladder, shadow) and extends the manifest.
+   `npm run art` runs both scripts in order.
+3. `node tools/art/checks.js` (`npm run art:check`) — validates every generated
+   PNG against the manifest and the style rules (dimensions, anchors, palette
+   size, edge check). Exits non-zero on failure.
+4. The renderer loads `assets/generated/manifest.json`, preloads every frame
+   image once and blits at `x, y, w, h` using manifest pivots and `scale`.
 
 ## Rules
 
@@ -24,12 +28,32 @@ under `assets/generated/` with a `manifest.json`.
 
 ## Scripts
 
-- `tools/art/build-sprites.js` (`npm run art`) — builds `assets/generated/heli-base.png`
-  (static base sprite) and `assets/generated/manifest.json`. The design is a
-  hand-authored scanline-span grid (56x26, nose right) in `ROWS` at the top of
-  the script; Codixel passes add hue-shifted ramps, banded shading, rim light,
-  outline and silhouette cleanup. Result: 58x28, 14 colours, anchor (29, 4) =
-  rotor mast base, hitbox = opaque bounds (2, 0, 53, 28). `--grid` dumps the
-  material map as ASCII.
-- `tools/art/checks.js` (`npm run art:check`) — validates the manifest and sprite
-  (size, colour count, dominant colour share, `P.edgeCheck`, anchor/hitbox bounds).
+- `tools/art/build-sprites.js` — builds `assets/generated/heli-base.png`
+  (static base sprite) and writes a fresh `assets/generated/manifest.json`.
+  The design is a hand-authored scanline-span grid (56x26, nose right) in
+  `ROWS` at the top of the script; Codixel passes add hue-shifted ramps,
+  banded shading, rim light, outline and silhouette cleanup. Result: 58x28,
+  14 colours, anchor (29, 4) = rotor mast base, hitbox = opaque bounds
+  (2, 0, 53, 28). `--grid` dumps the material map as ASCII. Also exports
+  `buildSprite({ noBlades: true })` for `build-anim.js`.
+- `tools/art/build-anim.js` — builds the Increment 5 animation layers with
+  Codixel `P.Rig` / `P.Buf` / `P.save`:
+  - `heli-body.png` — body without main-rotor blades, 58x28, anchor (29, 4);
+    hub/mast included.
+  - `heli-tilt-{m30..p30}.png` — 13 body tilt frames, -30..+30 deg in 5 deg
+    steps, 100x64, pivot (49, 20), built with one root bone and rendered at
+    offset (20, 16).
+  - `rotor-rest.png`, `rotor-0..3.png`, `rotor-blur.png` — 44x10 rotor
+    overlay frames (pivot (22, 5)): drooped parked blades, four foreshortened
+    spans (1, .87, .5, 0), and the dithered translucent blur disc.
+  - `rotor-blur-tilt-{m30..p30}.png` — the blur disc composited at (27, 14)
+    in the tilt canvas and rotated through the same rig, 100x64, pivot
+    (49, 20), so the disc tilts with the fuselage.
+  - `shadow.png` — 48x12 dithered ellipse.
+  The script extends `manifest.json` with `heli_body`, `heli_tilt`, `rotor`,
+  `rotor_blur_tilt` and `shadow`, and writes review sheets
+  (`tools/art/out/_tilt-sheet.png`, `_rotor-sheet.png`).
+- `tools/art/checks.js` (`npm run art:check`) — validates the manifest and
+  every PNG (size, colour count 8..24, dominant colour share <= 50%,
+  `P.edgeCheck`, anchor/hitbox/pivot bounds, full frame lists including
+  nested frame objects).

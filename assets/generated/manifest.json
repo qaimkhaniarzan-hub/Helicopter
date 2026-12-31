@@ -17,6 +17,99 @@
         "h": 28
       },
       "colors": 14
+    },
+    "heli_body": {
+      "file": "heli-body.png",
+      "w": 58,
+      "h": 28,
+      "anchor": {
+        "x": 29,
+        "y": 4
+      },
+      "hitbox": {
+        "x": 2,
+        "y": 0,
+        "w": 53,
+        "h": 28
+      },
+      "colors": 14
+    },
+    "heli_tilt": {
+      "w": 100,
+      "h": 64,
+      "pivot": {
+        "x": 49,
+        "y": 20
+      },
+      "step": 5,
+      "max": 30,
+      "frames": {
+        "0": "heli-tilt-p00.png",
+        "5": "heli-tilt-p05.png",
+        "10": "heli-tilt-p10.png",
+        "15": "heli-tilt-p15.png",
+        "20": "heli-tilt-p20.png",
+        "25": "heli-tilt-p25.png",
+        "30": "heli-tilt-p30.png",
+        "-30": "heli-tilt-m30.png",
+        "-25": "heli-tilt-m25.png",
+        "-20": "heli-tilt-m20.png",
+        "-15": "heli-tilt-m15.png",
+        "-10": "heli-tilt-m10.png",
+        "-5": "heli-tilt-m05.png"
+      }
+    },
+    "rotor": {
+      "w": 44,
+      "h": 10,
+      "pivot": {
+        "x": 22,
+        "y": 5
+      },
+      "hubInBody": {
+        "x": 29,
+        "y": 3
+      },
+      "frames": {
+        "rest": "rotor-rest.png",
+        "slow": [
+          "rotor-0.png",
+          "rotor-1.png",
+          "rotor-2.png",
+          "rotor-3.png"
+        ],
+        "blur": "rotor-blur.png"
+      }
+    },
+    "rotor_blur_tilt": {
+      "w": 100,
+      "h": 64,
+      "pivot": {
+        "x": 49,
+        "y": 20
+      },
+      "step": 5,
+      "max": 30,
+      "frames": {
+        "0": "rotor-blur-tilt-p00.png",
+        "5": "rotor-blur-tilt-p05.png",
+        "10": "rotor-blur-tilt-p10.png",
+        "15": "rotor-blur-tilt-p15.png",
+        "20": "rotor-blur-tilt-p20.png",
+        "25": "rotor-blur-tilt-p25.png",
+        "30": "rotor-blur-tilt-p30.png",
+        "-30": "rotor-blur-tilt-m30.png",
+        "-25": "rotor-blur-tilt-m25.png",
+        "-20": "rotor-blur-tilt-m20.png",
+        "-15": "rotor-blur-tilt-m15.png",
+        "-10": "rotor-blur-tilt-m10.png",
+        "-5": "rotor-blur-tilt-m05.png"
+      }
+    },
+    "shadow": {
+      "file": "shadow.png",
+      "w": 48,
+      "h": 12
     }
   }
 }

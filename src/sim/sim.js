@@ -38,7 +38,8 @@
       theta: opt.theta ?? 0, // actual tilt (rad)
       thetaCmd: opt.theta ?? 0,
       omega: opt.omega ?? 0, // rotor speed (rad/s)
-      omegaCmd: auto ? c.OMEGA_HOVER : opt.omegaCmd ?? opt.omega ?? 0,
+      omegaCmd: opt.omegaCmd ?? (auto ? c.OMEGA_HOVER : opt.omega ?? 0),
+      governor: opt.governor ?? false, // holds rotor at OMEGA_HOVER
       u: opt.u ?? (auto ? 0 : 1), // collective pitch factor
       uCmd: opt.u ?? (auto ? 0 : 1),
       thrust: 0, // N
@@ -62,7 +63,18 @@
       },
       setTarget(x, y) {
         state.target.x = x;
-        state.target.y = Math.max(y, c.SKID_DROP);
+        // Slightly below-ground targets let the autopilot press the skids onto
+        // the ground for a firm touchdown instead of hovering a hair above it.
+        state.target.y = Math.max(y, c.SKID_DROP - c.BEHAVIOUR.touchdownPress - 0.18);
+      },
+      // Governor switch (rotor held at OMEGA_HOVER when on, free / commanded 0 off).
+      setGovernor(on) {
+        state.governor = !!on;
+        state.omegaCmd = on ? c.OMEGA_HOVER : 0;
+      },
+      setAuto(on) {
+        state.auto = !!on;
+        if (on) state.governor = true;
       },
       // Direct control (auto = false): collective pitch + attitude command.
       control(uCmd, thetaCmd) {
@@ -98,12 +110,14 @@
       const rotorT = kT * state.omega * state.omega;
       const thrustReq = (c.MASS * fy) / Math.cos(theta);
       state.uCmd = clamp(thrustReq / Math.max(rotorT, 1e-6), 0, c.COLLECTIVE_MAX);
+      state.governor = true;
       state.omegaCmd = c.OMEGA_HOVER; // governor
     }
 
     function step(dt) {
       const s = state;
       if (s.auto) autoPilot();
+      else if (s.governor) s.omegaCmd = c.OMEGA_HOVER;
 
       // Attitude, rotor speed and collective actuator lags.
       s.theta += (s.thetaCmd - s.theta) * (1 - Math.exp(-dt / c.TAU_TILT));

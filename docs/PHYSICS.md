@@ -39,10 +39,49 @@ for the sim constants; `src/config.js` mirrors the values below.
 - **Ground contact.** Skids touch at `y = SKID_DROP`; the normal impulse only
   acts when penetrating, restitution `0.15` (impacts under `0.35 m/s` settle
   to zero), and horizontal motion is damped by `exp(-dt * 4.0)` while on the
-  ground.
+  ground. The autopilot's target may be set slightly below the skid line
+  (`touchdown_press = 0.12 m`) so it presses the skids onto the ground for a
+  firm touchdown instead of hovering a hair above it.
 - **Wind.** Optional deterministic gust field (sum of two sines), disabled
   by default (`WIND.enabled = false`).
-- **Autorotation.** Planned for the landing/state-machine increment.
+- **Autorotation.** Planned for a later increment; not implemented yet.
+
+## Autonomous behaviour (`src/sim/behaviour.js`)
+
+One state update per fixed sim step, before `sim.step(dt)`. Modes:
+
+| Mode | Command | Exit condition |
+|---|---|---|
+| `rest` | parked, collective 0, governor off, rotor coasts to 0 | rest timer expires |
+| `spoolup` | parked, governor on, collective 0 (no lift) | `omega >= 0.96 * omega_hover` |
+| `takeoff` | autopilot climbs to a point above the pad at mid cruise altitude | within 0.35 m and 0.4 m/s |
+| `cruise` | autopilot flies to random targets, holding a hover at each | after `leg` targets (3..5) complete -> `landing` |
+| `landing` | autopilot flies to a pad inside the screen and aims `touchdown_press` below the skid line | grounded, `|vx| < 0.3`, `|vy| < 0.25`, skid line for 0.6 s |
+| `spindown` | parked, collective 0, governor off | `omega <= 0.8 rad/s` -> `rest` |
+
+Targets: cruise x is picked on the far half of the work area relative to the
+current position, y alternates above/below mid altitude, all inside
+`[minX + edge_margin, maxX - edge_margin]` and `[maxY - top_margin, maxY]`.
+Randomness is a seeded `mulberry32` PRNG: deterministic in tests, seeded from
+the clock in the renderer. On window resize, `onBoundsChanged()` pulls the
+active target back inside the new bounds.
+
+A full cycle takes roughly 36 s: initial rest 2 s, spool-up ~3.9 s, takeoff
+~2.8 s, 3-5 cruise legs of ~2-3 s plus 1.2-2.8 s holds, landing ~4 s,
+spin-down ~8 s, then a 3-6 s rest.
+
+## Animation mapping (renderer)
+
+- The rotor visual state derives from `omega`, never from a timer: below
+  `0.6 rad/s` the drooped rest frame is drawn; while turning up/down the
+  phase integrates `omega * dt` and picks one of 4 slow frames from
+  `|cos(phase)|`; from `10` to `22 rad/s` the slow frame cross-fades into the
+  dithered blur disc, which is drawn from the tilt-rig-baked ladder so it
+  follows the body tilt.
+- Body tilt frame index is `round(theta * 180/pi / 5 deg)` clamped to ±30 deg.
+  When flying left (sustained `vx < -0.35 m/s`) the sprite is mirrored and
+  the tilt index is negated, so the nose leads the motion.
+- Ground shadow alpha fades from 0.92 on the pad to 0.50 at 3.2 m altitude.
 
 ## Reference numbers (`src/config.js` mirrors this table)
 
@@ -61,7 +100,17 @@ for the sim constants; `src/config.js` mirrors the values below.
 | ground restitution / impact threshold / friction | 0.15 / 0.35 m/s / 4.0 1/s |
 | autopilot gains `kpPos` / `kdVel` | 1.2 1/s / 2.4 1/s |
 | autopilot limits speed / accel / climb / sink | 6 m/s / 4.5 m/s^2 / 2.5 m/s / 2.0 m/s |
+| behaviour rest timers (initial / min / max) | 2.0 s / 3.0 s / 6.0 s |
+| behaviour spool-ready fraction / stop speed | 0.96 of hover omega / 0.8 rad/s |
+| behaviour cruise legs per flight | 3..5 |
+| behaviour hold per target | 1.2..2.8 s |
+| behaviour margins (edge / top) | 0.9 m / 0.45 m |
+| behaviour cruise minimum altitude above skid line | 1.5 m |
+| behaviour landing drift / touchdown press | 1.8 m / 0.12 m |
+| behaviour settle time / speed thresholds | 0.6 s / 0.3 m/s horiz, 0.25 m/s vert |
+| rotor visual bands (stop / blur start / blur end) | 0.6 / 10 / 22 rad/s |
 | world scale | 0.02 m per sprite px (at K=3: 150 logical px per m; a 1536 px desktop is ~10.2 m wide) |
 
 These are mirrored in `src/config.js`. Any tuning change must update both
-files and keep `npm test` (tests/sim.test.js) green.
+files and keep `npm test` (`tests/sim.test.js`, `tests/behaviour.test.js`)
+green.

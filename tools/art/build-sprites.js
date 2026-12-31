@@ -24,7 +24,7 @@ const W = 56, H = 26;
 const ROWS = [
   /*  0 rotor blade   */ [[15, 43, "r"]],
   /*  1 hub + droop   */ [[13, 15, "r"], [27, 30, "h"], [43, 45, "r"]],
-  /*  2 mast          */ [[28, 29, "h"]],
+  /*  2 hub + mast    */ [[27, 30, "h"], [28, 29, "h"]],
   /*  3 mast + fin    */ [[28, 29, "h"], [6, 7, "o"]],
   /*  4 cowl + fin    */ [[27, 33, "b"], [5, 7, "o"]],
   /*  5               */ [[25, 35, "b"], [4, 7, "b"], [2, 3, "r"]],
@@ -68,10 +68,11 @@ const GLINT = [236, 250, 255];
 
 // ------------------------------------------------------------------ spans -> material map
 
-function parseGrid(rows = ROWS) {
+function parseGrid(rows = ROWS, opts = {}) {
   const mat = new Uint8Array(W * H); // 0 none 1 body 2 glass 3 accent 4 dark
   for (let y = 0; y < Math.min(H, rows.length); y++) {
     for (const [x0, x1, ch] of rows[y]) {
+      if (opts.noBlades && y <= 1 && ch === "r") continue; // main-rotor blades
       const m = ch === "b" ? 1 : ch === "w" ? 2 : ch === "o" ? 3 : 4;
       for (let x = x0; x <= x1 && x < W; x++) mat[y * W + x] = m;
     }
@@ -83,8 +84,8 @@ function parseGrid(rows = ROWS) {
 
 // ------------------------------------------------------------------ shading
 
-function buildSprite() {
-  const mat = parseGrid(ROWS);
+function buildSprite(opts = {}) {
+  const mat = parseGrid(ROWS, opts);
 
   // Top and bottom body row per column, for top-lit banded shading.
   const top = new Int16Array(W).fill(-1), bot = new Int16Array(W).fill(-1);

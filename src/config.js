@@ -47,6 +47,28 @@
       friction: 4.0, // 1/s horizontal damping while on the ground
     },
 
+    // Autonomous behaviour (src/sim/behaviour.js): rest -> spool up -> takeoff
+    // -> cruise between random targets -> land -> spool down -> rest.
+    BEHAVIOUR: {
+      initialRest: 2.0, // s before the first spool-up
+      restMin: 3.0, // s parked between flights
+      restMax: 6.0,
+      spoolReady: 0.96, // fraction of OMEGA_HOVER needed before takeoff
+      legMin: 3, // cruise legs per flight
+      legMax: 5,
+      holdMin: 1.2, // s hovering at each target
+      holdMax: 2.8,
+      edgeMargin: 0.9, // m from left/right screen edges for cruise targets
+      topMargin: 0.45, // m from the top of the work area
+      cruiseAltMin: 1.5, // m above the skid line
+      landDrift: 1.8, // m, max horizontal offset of the landing spot
+      touchdownPress: 0.12, // m the autopilot aims below the skid line to settle
+      settleTime: 0.6, // s grounded and slow before spool-down
+      settleHorizSpeed: 0.3, // m/s
+      settleVertSpeed: 0.25, // m/s
+      omegaStop: 0.8, // rad/s, rotor considered stopped
+    },
+
     // Optional gust field (off by default; deterministic, no RNG)
     WIND: { enabled: false, amp: 0.6, wx: 0.9, wy: 0.7, px: 9, py: 13 },
   };

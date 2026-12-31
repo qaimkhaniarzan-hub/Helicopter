@@ -15,13 +15,21 @@ const errors = [];
 const ok = (msg) => console.log("  ok   " + msg);
 const bad = (msg) => { console.log("  FAIL " + msg); errors.push(msg); };
 
+function checkFile(name, file, w, h) {
+  const p = path.join(OUT, file);
+  if (!fs.existsSync(p)) return bad(`missing file ${file}`);
+  const buf = P.load(p);
+  if (buf.w !== w || buf.h !== h) return bad(`${file}: size ${buf.w}x${buf.h} != ${w}x${h}`);
+  const b = P.bounds(buf);
+  if (!b) return bad(`${file}: empty`);
+  ok(`${name}: ${file} ${buf.w}x${buf.h}`);
+  return buf;
+}
+
 function checkSprite(name, entry) {
   console.log(name);
-  const file = path.join(OUT, entry.file);
-  if (!fs.existsSync(file)) return bad("missing file " + entry.file);
-  const buf = P.load(file);
-  if (buf.w !== entry.w || buf.h !== entry.h) bad(`size ${buf.w}x${buf.h} != manifest ${entry.w}x${entry.h}`);
-  else ok(`size ${buf.w}x${buf.h}`);
+  const buf = checkFile(name, entry.file, entry.w, entry.h);
+  if (!buf) return;
 
   const cc = P.colorCount(buf);
   if (cc.length < 8 || cc.length > 24) bad(`color count ${cc.length} outside 8..24`);
@@ -32,7 +40,7 @@ function checkSprite(name, entry) {
 
   const ec = P.edgeCheck(buf);
   if (ec.nubs.length || ec.strips.length || ec.holes.length)
-    bad(`edgeCheck nubs=${JSON.stringify(ec.nubs)} strips=${JSON.stringify(ec.strips)} holes=${JSON.stringify(ec.holes)}`);
+    bad(`edgeCheck nubs=${ec.nubs.length} strips=${ec.strips.length} holes=${ec.holes.length}`);
   else ok("edgeCheck clean");
 
   const a = entry.anchor, h = entry.hitbox;
@@ -42,6 +50,22 @@ function checkSprite(name, entry) {
   else ok(`hitbox ${h.x},${h.y} ${h.w}x${h.h}`);
 }
 
+function checkFrames(name, entry) {
+  console.log(name);
+  const p = entry.pivot;
+  if (!(p && p.x >= 0 && p.y >= 0 && p.x < entry.w && p.y < entry.h)) bad("pivot outside frame");
+  else ok(`pivot ${p.x},${p.y}`);
+  let files = [];
+  if (typeof entry.frames === "string") files = [entry.frames];
+  else if (Array.isArray(entry.frames)) files = entry.frames.flat(Infinity);
+  else if (entry.frames && typeof entry.frames === "object") files = Object.values(entry.frames).flat(Infinity);
+  if (entry.file) files.unshift(entry.file);
+  if (!files.length) return bad("no frames listed");
+  let good = 0;
+  for (const f of files) if (checkFile(name, f, entry.w, entry.h)) good++;
+  ok(`${good}/${files.length} frames valid`);
+}
+
 const manifestPath = path.join(OUT, "manifest.json");
 if (!fs.existsSync(manifestPath)) {
   console.error("missing assets/generated/manifest.json — run the build scripts first");
@@ -49,7 +73,12 @@ if (!fs.existsSync(manifestPath)) {
 }
 const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
 if (manifest.version !== 1) bad("manifest version must be 1");
-for (const [name, entry] of Object.entries(manifest.sprites || {})) checkSprite(name, entry);
+for (const [name, entry] of Object.entries(manifest.sprites || {})) {
+  if (entry.file && entry.anchor && entry.hitbox) checkSprite(name, entry);
+  else if (entry.frames || entry.pivot) checkFrames(name, entry);
+  else if (entry.file) { console.log(name); checkFile(name, entry.file, entry.w, entry.h); }
+  else bad(`${name}: unrecognised manifest entry`);
+}
 
 if (errors.length) {
   console.log(`\n${errors.length} check(s) failed`);

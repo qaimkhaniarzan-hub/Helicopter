@@ -15,8 +15,12 @@ this sheet and must be produced through the Codixel pipeline in
 
 | Property | Value |
 |---|---|
-| Sprite canvas (base pixels) | 58 x 28 (56 x 26 design + 1 px outline each side) |
-| Screen scale | integer K = 3 (desktop pixels per sprite pixel) — 174 x 84 on screen |
+| Base sprite canvas | 58 x 28 (56 x 26 design + 1 px outline each side) |
+| Tilt-ladder frame | 100 x 64, pivot (49, 20) = rotor mast base |
+| Rotor overlay frame | 44 x 10, pivot (22, 5); hub centre in body = (29, 3) |
+| Blur tilt-ladder frame | 100 x 64, same pivot as the body tilt ladder |
+| Shadow sprite | 48 x 12 dithered ellipse |
+| Screen scale | integer K = 3 (logical desktop pixels per sprite pixel) |
 | Device-pixel scaling | renderer multiplies K by `devicePixelRatio` |
 | Anchor (sprite origin in render) | rotor mast base (hub), measured from the canvas top-left |
 | Collision / hit box | body rectangle excluding blades (generous for grabbing) |
@@ -29,26 +33,32 @@ this sheet and must be produced through the Codixel pipeline in
 
 ## Palette rules
 
-- One hue-shifted ramp for the body paint: shadows drift toward blue-violet,
-  highlights toward warm yellow-green.
-- One neutral dark outline colour derived from the body ramp's darkest tone
-  (never pure black).
-- Glass: 3 tones of a cyan-teal ramp, darkest at the top edge.
-- Accents: single saturated orange for the tail fin tip / stripe, single
-  yellow for nav light, single red for beacon.
-- Max 5 tones per material. Dither only where two bands meet.
-- Total colours in the final sprite: 16-24.
+- One hue-shifted ramp for the body paint (5 tones, `BODY`): shadows drift
+  cool, highlights warm.
+- Glass: 4 tones of a cyan-teal ramp (`GLASS`), deep at the top, lighter at
+  the sill.
+- Accents: 4-tone orange-red rescue ramp (`ACCENT`) for the stripe and fin
+  tip.
+- Gear / rotor: 3-tone slate ramp (`DARK`).
+- One neutral dark outline colour (`OUTLINE`, never pure black).
+- Dither only where two bands meet. Total colours: 8-24 (current base: 14).
 
 ## Animation vocabulary
 
-- Body tilt ladder: -30 deg .. +30 deg in 5 deg steps (13 poses), mirrored
-  from the centre pose; rotation is done by Codixel bones, not by canvas
-  rotation at runtime.
-- Main rotor RPM bands: stopped, idle/turning (4 blade positions),
-  full blur (dithered disc, 3 frames).
-- Tail rotor: 4 frames tied to the same RPM phase.
-- Skid compression: 1-2 px squeeze on touchdown.
-- Effects: exhaust smoke wisps, landing dust ring, ground shadow.
+- Body tilt ladder: -30 deg .. +30 deg in 5 deg steps (13 poses), built once
+  by the Codixel single-bone rig around the rotor mast base (not by runtime
+  rotation). Leftward flight mirrors the sprite horizontally in the renderer
+  and negates the tilt index so the nose leads.
+- Main rotor: `rotor-rest` (parked, drooped blades), 4 slow frames picked from
+  `|cos(phase)|` while turning up/spinning down, and one dithered blur disc.
+  The blur disc is baked through the same tilt rig (`rotor-blur-tilt-*`,
+  13 poses) so it tilts with the fuselage in flight. Cross-fade from slow
+  frames to blur over omega 10..22 rad/s; below 0.6 rad/s the rest frame is
+  shown.
+- Ground shadow: 48 x 12 dithered ellipse on the work-area bottom, fading
+  from alpha 0.92 on the pad to 0.50 at 3.2 m altitude.
+- Planned (not built yet): tail-rotor frames, skid compression on touchdown,
+  dust ring / exhaust smoke effects.
 
 ## Motion rules (Codixel "Real physics")
 
