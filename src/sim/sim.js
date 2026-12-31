@@ -45,6 +45,7 @@
       thrust: 0, // N
       grounded: false,
       auto,
+      engineOut: false, // engine failed: rotor windmills, collective = flare
       target: {
         x: opt.target?.x ?? bounds.minX + 0.2,
         y: opt.target?.y ?? bounds.minY + 1.5,
@@ -74,7 +75,20 @@
       },
       setAuto(on) {
         state.auto = !!on;
-        if (on) state.governor = true;
+        if (on && !state.engineOut) state.governor = true;
+      },
+      // Engine failure / relight. With the engine out the governor has no
+      // authority: the rotor windmills on the airflow of the descent and the
+      // collective becomes the flare control (see AUTOROT in config).
+      setEngineOut(on) {
+        state.engineOut = !!on;
+        if (state.engineOut) {
+          state.governor = false;
+          state.omegaCmd = 0;
+        } else if (state.auto) {
+          state.governor = true;
+          state.omegaCmd = c.OMEGA_HOVER;
+        }
       },
       // Direct control (auto = false): collective pitch + attitude command.
       control(uCmd, thetaCmd) {
@@ -92,14 +106,55 @@
         const P = c.PILOT;
         const k = clamp(climb, -1, 1);
         const th = -clamp(tilt, -1, 1) * c.MAX_TILT * P.tiltScale;
+        const rotorT = kT * state.omega * state.omega;
+        state.auto = false;
+        state.thetaCmd = th;
+        if (state.engineOut) {
+          // Autorotation: the governor is gone and the craft always glides
+          // down. Neutral tracks the glide sink -vAuto with collective capped
+          // at uTrim, so the windmilling rotor recovers instead of bleeding;
+          // up flares toward a gentle climb (cushions the descent, bleeds
+          // rotor RPM); down dumps collective for a steeper descent.
+          const A = c.AUTOROT;
+          state.governor = false;
+          state.omegaCmd = 0;
+          if (state.grounded) {
+            state.uCmd = 0; // no engine: nothing to lift with once on the skids
+            return;
+          }
+          const vyT = k >= 0 ? -A.vAuto + k * (A.vAuto + A.vFlare) : -(A.vAuto + -k * A.vDump);
+          const ay = clamp(A.kdVel * (vyT - state.vy), -A.maxAccel, A.maxAccel);
+          let u = (c.MASS * (c.GRAVITY + ay)) / Math.max(rotorT * Math.cos(th), 1e-6);
+          if (k <= 0) u = Math.min(u, A.uTrim);
+          state.uCmd = clamp(u, 0, c.COLLECTIVE_MAX);
+          return;
+        }
         const vyTarget = k >= 0 ? k * P.maxClimb : k * P.maxSink;
         const ay = clamp(P.kdVel * (vyTarget - state.vy), -P.maxAccel, P.maxAccel);
         const thrustReq = (c.MASS * (c.GRAVITY + ay)) / Math.cos(th);
-        const rotorT = kT * state.omega * state.omega;
-        state.auto = false;
         state.governor = true;
         state.omegaCmd = c.OMEGA_HOVER;
+        state.uCmd = clamp(thrustReq / Math.max(rotorT, 1e-6), 0, c.COLLECTIVE_MAX);
+      },
+      // Autopilot for engine-out flight: glide toward padX while tracking the
+      // commanded vertical speed vyTarget (negative = descent) with the
+      // collective limited by the windmilling rotor's thrust. ayFF is a
+      // feed-forward vertical acceleration (the flare's constant deceleration)
+      // that the velocity-error term trims around. Used by the behaviour's
+      // autorotation mode; the governor stays off.
+      autorotate(padX, vyTarget, ayFF = 0) {
+        const A = c.AUTOROT;
+        state.auto = false;
+        state.governor = false;
+        state.omegaCmd = 0;
+        const dvx = clamp((padX - state.x) * c.AUTO.kpPos, -A.maxSpeed, A.maxSpeed);
+        const ax = clamp((dvx - state.vx) * A.kdVel, -A.maxAccel, A.maxAccel);
+        const ay = clamp(ayFF + (vyTarget - state.vy) * A.kdVel, -A.maxAccel, A.maxAccel);
+        const fy = Math.max(ay + c.GRAVITY, 0.5);
+        const th = clamp(Math.atan2(-ax, fy), -c.MAX_TILT, c.MAX_TILT);
         state.thetaCmd = th;
+        const rotorT = kT * state.omega * state.omega;
+        const thrustReq = (c.MASS * fy) / Math.cos(th);
         state.uCmd = clamp(thrustReq / Math.max(rotorT, 1e-6), 0, c.COLLECTIVE_MAX);
       },
       step(dt = c.DT) {
@@ -131,8 +186,8 @@
       const rotorT = kT * state.omega * state.omega;
       const thrustReq = (c.MASS * fy) / Math.cos(theta);
       state.uCmd = clamp(thrustReq / Math.max(rotorT, 1e-6), 0, c.COLLECTIVE_MAX);
-      state.governor = true;
-      state.omegaCmd = c.OMEGA_HOVER; // governor
+      state.governor = !state.engineOut;
+      if (!state.engineOut) state.omegaCmd = c.OMEGA_HOVER; // governor
     }
 
     function step(dt) {
@@ -142,8 +197,26 @@
 
       // Attitude, rotor speed and collective actuator lags.
       s.theta += (s.thetaCmd - s.theta) * (1 - Math.exp(-dt / c.TAU_TILT));
-      const tau = s.omegaCmd > s.omega ? c.TAU_SPINUP : c.TAU_SPINDOWN;
-      s.omega += (s.omegaCmd - s.omega) * (1 - Math.exp(-dt / tau));
+      if (s.engineOut) {
+        // Autorotation: the engine is gone, so the rotor is driven by the
+        // airflow of the descent. Airborne with collective at or below the
+        // trim it windmills back toward governed RPM; pulling more collective
+        // for the flare cushions the sink but bleeds RPM toward the floor;
+        // on the ground it just coasts down.
+        const A = c.AUTOROT;
+        if (s.grounded) {
+          s.omega += (0 - s.omega) * (1 - Math.exp(-dt / c.TAU_SPINDOWN));
+        } else if (s.u > A.uTrim) {
+          const rMin = 1 - A.maxBleed;
+          const r = s.omega / c.OMEGA_HOVER;
+          s.omega = Math.max(rMin, r - (s.u - A.uTrim) * A.kBleed * dt) * c.OMEGA_HOVER;
+        } else {
+          s.omega += (c.OMEGA_HOVER - s.omega) * (1 - Math.exp(-dt / A.tauRotor));
+        }
+      } else {
+        const tau = s.omegaCmd > s.omega ? c.TAU_SPINUP : c.TAU_SPINDOWN;
+        s.omega += (s.omegaCmd - s.omega) * (1 - Math.exp(-dt / tau));
+      }
       s.u += (s.uCmd - s.u) * (1 - Math.exp(-dt / c.TAU_COLLECTIVE));
       if (s.omega < 0) s.omega = 0;
       if (s.u < 0) s.u = 0;

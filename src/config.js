@@ -104,6 +104,33 @@
       maxAccel: 5.0, // m/s^2 vertical acceleration clamp
     },
 
+    // Autorotation after an engine failure: the rotor is no longer driven by
+    // the engine but windmills at governed RPM while airborne with collective
+    // at or below uTrim; pulling collective above uTrim for the flare cushions
+    // the descent but bleeds rotor speed, so a flare held too long loses
+    // thrust before touchdown. With the engine out the aircraft always glides
+    // down near vAuto and needs a flare near the ground to touch down softly.
+    // Manual neutral tracks sink target -vAuto (collective capped at uTrim so
+    // the rotor recovers), up flares toward vFlare, down dumps toward
+    // -(vAuto + vDump). The autopilot flare starts at flareAlt and lowers its
+    // sink target linearly from vAuto to vTouch at the skid line:
+    // vyT = -(vTouch + k*alt), k = (vAuto - vTouch) / flareAlt, with the
+    // matching feed-forward deceleration k*(vTouch + k*alt).
+    AUTOROT: {
+      vAuto: 2.2, // m/s steady glide descent target (neutral / autopilot above flareAlt)
+      vTouch: 0.2, // m/s sink target at the skid line (autopilot flare law)
+      flareAlt: 2.0, // m above the skid line where the autopilot flare starts
+      kdVel: 3.0, // 1/s velocity damping of the autorotation control laws
+      maxAccel: 4.0, // m/s^2 acceleration clamp of the autorotation control laws
+      maxSpeed: 2.2, // m/s lateral speed toward the pad (autopilot)
+      vFlare: 0.8, // m/s climb target at manual full up (flare)
+      vDump: 2.0, // m/s extra descent target at manual full down (dump collective)
+      uTrim: 1.0, // collective above which the flare bleeds rotor speed
+      kBleed: 0.2, // rotor RPM fraction bled per second and unit collective above uTrim
+      maxBleed: 0.42, // rotor keeps at least (1 - maxBleed) of hover RPM
+      tauRotor: 1.1, // s windmill rotor speed recovery time constant
+    },
+
     // Visual effects (renderer only; they never feed back into the flight
     // model). Skid compression is a small spring on the body sprite, dust is
     // a rotor-wash ring on the ground, smoke is a puff particle trail from the

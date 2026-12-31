@@ -106,6 +106,29 @@
         "-5": "rotor-blur-tilt-m05.png"
       }
     },
+    "tail_rotor": {
+      "w": 14,
+      "h": 14,
+      "pivot": {
+        "x": 7,
+        "y": 7
+      },
+      "hubInBody": {
+        "x": 4,
+        "y": 8
+      },
+      "frames": {
+        "rest": "tail-rest.png",
+        "slow": [
+          "tail-0.png",
+          "tail-1.png",
+          "tail-2.png",
+          "tail-3.png"
+        ],
+        "blur": "tail-blur.png"
+      },
+      "translucent": true
+    },
     "shadow": {
       "file": "shadow.png",
       "w": 48,

@@ -44,7 +44,41 @@ for the sim constants; `src/config.js` mirrors the values below.
   firm touchdown instead of hovering a hair above it.
 - **Wind.** Optional deterministic gust field (sum of two sines), disabled
   by default (`WIND.enabled = false`).
-- **Autorotation.** Planned for a later increment; not implemented yet.
+- **Autorotation (engine out).** `sim.setEngineOut(true)` cuts the engine:
+  the governor loses authority (`omegaCmd = 0`), and the rotor is driven by
+  the airflow of the descent instead:
+  - airborne with collective `u > u_trim` (1.0): the flare loads the rotor
+    and bleeds RPM at `(u - u_trim) * k_bleed` per second (hover-RPM
+    fractions; `k_bleed = 0.2`), floored at `1 - max_bleed = 0.58`;
+  - airborne with `u <= u_trim`: the rotor windmills back toward
+    `omega_hover` with time constant `tau_rotor = 1.1 s`;
+  - on the ground: the rotor coasts down with `tau_spindown` (2.0 s).
+  Thrust still obeys `T = kT * omega^2 * u`, so a flare held too long past
+  the RPM floor cannot carry the weight: at 0.58 hover RPM even
+  `collective_max = 1.25` gives only ~0.42 of the craft's weight. Relighting
+  (`setEngineOut(false)`) hands the rotor back to the governor when the
+  autopilot is in command.
+  - **Manual pilot in autorotation** (`sim.pilot` with `engineOut`): the
+    same velocity-tracking law as normal piloting, but the collective is
+    capped at `u_trim` unless the pilot pulls up: neutral tracks `-v_auto`
+    (-2.2 m/s glide), up flares toward `+v_flare` (+0.8 m/s, collective up
+    to `collective_max`, bleeding RPM), down dumps toward
+    `-(v_auto + v_dump)` (-4.2 m/s). On the skids the collective goes to 0.
+  - **Autopilot in autorotation** (`sim.autorotate(padX, vyTarget, ayFF)`):
+    lateral velocity tracking toward the pad (`maxSpeed = 2.2 m/s`,
+    `kdVel = 3.0 1/s`, `maxAccel = 4.0 m/s^2`), vertical velocity tracking
+    of `vyTarget` with feed-forward acceleration `ayFF`, attitude
+    `atan2(-ax, ay + g)`, collective from the windmilling rotor's thrust
+    `u = m * (ay + g) / (cos(theta) * kT * omega^2)`. Above `flare_alt`
+    (2.0 m) the behaviour commands a glide at `-v_auto` (-2.2 m/s). Below
+    it the flare law lowers the sink target linearly from `v_auto` at
+    `flare_alt` to `v_touch` (0.2 m/s) at the skid line,
+    `vyT(alt) = -(v_touch + k * alt)` with
+    `k = (v_auto - v_touch) / flare_alt = 1.0 1/s`, plus the matching
+    feed-forward deceleration `ayFF = k * (v_touch + k * alt)`. The flare
+    bleeds rotor RPM (roughly 1.00 -> 0.90 by touchdown) and touches down
+    at ~0.24 m/s, below `GROUND.impactSpeed`, so the skids settle without
+    bouncing.
 
 ## Autonomous behaviour (`src/sim/behaviour.js`)
 
@@ -58,6 +92,26 @@ One state update per fixed sim step, before `sim.step(dt)`. Modes:
 | `cruise` | autopilot flies to random targets, holding a hover at each | after `leg` targets (3..5) complete -> `landing` |
 | `landing` | approach: autopilot hovers at `flare_alt` above the pad; flare: the aim point descends at `flare_sink` to `touchdown_press` below the skid line; touchdown: keeps pressing the skids | grounded, `|vx| < 0.3`, `|vy| < 0.25`, skid line for 0.6 s |
 | `spindown` | parked, collective 0, governor off | `omega <= 0.8 rad/s` -> `rest` |
+| `autorot` | engine out in flight: autorotating autopilot glides to a pad, flares below `flare_alt`, settles on the skids, then coasts down | grounded and settled 0.6 s -> `spindown` (which -> `rest`, which relights and -> `spoolup`) |
+
+**Engine-out transitions.** With `state.engineOut` set, `update()` overrides
+the normal flow: `spoolup` on the ground is abandoned for `spindown` (no
+power, the rotor just coasts); any airborne phase other than `autorot`,
+`spindown` or `rest` enters `autorot`. `autorot` picks a pad near where the
+glide will put the craft (`x + vx * tGlide * 0.8 +- rand(0.9)`, clamped to
+the work area) and clears the mode if the engine is relit mid-air
+(`takeoff`, or `spoolup` on the ground). When the rest timer expires with
+the engine still out, the behaviour relights the engine (`setEngineOut(false)`)
+and spools up for the next flight; the renderer sees the flag flip and
+notifies main so the tray checkbox clears. A full autorotation from a
+4 m cruise hover takes ~3.7 s to touchdown, then settle 0.6 s, spin-down
+~7 s, rest 3-6 s, and relight.
+
+**Autorotation phases (`autorotPhase`).** `glide` above `flare_alt`
+(2.0 m): autorotate toward the pad at `-v_auto`. `flare` below `flare_alt`:
+the linear sink law above with feed-forward deceleration. `touchdown`:
+collective 0, wait for the skid settle conditions (`|vx| < 0.3`,
+`|vy| < 0.25`, on the skid line) for 0.6 s, then `spindown`.
 
 Targets: cruise x is picked on the far half of the work area relative to the
 current position, y alternates above/below mid altitude, all inside
@@ -128,7 +182,25 @@ mid altitude, then cruise).
   into a low hover of a few centimetres once the rotor can carry it instead of
   climbing away. Esc, clicking another window (after the 0.7 s arming delay),
   pausing, or unticking the tray item ends pilot mode and hands back to the
-  autopilot from the current state.
+  autopilot from the current state. If the engine is cut while piloting, the
+  same keys fly the autorotation (neutral glide, up flare, down dump; see
+  the Autorotation law) until the engine relights; handing back afterwards
+  resumes through `resumeFromGrab()`.
+- **Engine-out demo.** The tray checkbox "Cut engine — autorotation demo" or
+  Ctrl+Alt+E sends `heli:engine-out` to the renderer, which calls
+  `sim.setEngineOut(next)`. With the autopilot in command the behaviour
+  flies the autorotation; after the emergency landing the engine relights
+  automatically and the renderer reports `heli:engine-relit` so the tray
+  checkbox clears. Toggling it off mid-air relights immediately and resumes
+  normal flight.
+- **Sound effects.** The tray item "Sound effects" (default off) toggles
+  fully synthesized Web Audio sounds (`src/sfx.js`, no audio files): rotor
+  chop is looped low-passed noise amplitude-modulated at the blade-pass
+  rate (`2 * omega`), a turbine whine tracks rotor RPM with two detuned
+  oscillators, airflow hiss rises with airspeed, and short cues play on
+  touchdown, engine cut and relight. The context is created on first enable;
+  an `autoplay-policy=no-user-gesture-required` switch lets it start without
+  a click.
 - **Pause / resume / quit.** The tray menu pauses or resumes the sim (freezes
   the fixed-step loop and ends pilot mode) and quits the app. The tray icon
   shows the mini helicopter from `tray-icon.png`.
@@ -183,6 +255,16 @@ the autopilot, a drag-grab or arrow-key piloting is in command.
 - Body tilt frame index is `round(theta * 180/pi / 5 deg)` clamped to ±30 deg.
   When flying left (sustained `vx < -0.35 m/s`) the sprite is mirrored and
   the tilt index is negated, so the nose leads the motion.
+- Tail rotor: separate overlay at the fin (hub in body pixels (4, 8)), phase
+  integrates `omega * 5` (tail turns 5x the main rotor). Below 0.6 rad/s the
+  parked drooped frame is drawn; while turning the 4 slow frames step through
+  45 deg of tail phase per frame; from 5 to 14 rad/s main-rotor speed the
+  tail cross-fades into its dithered blur disc. The disc's hub centre follows
+  the fuselage tilt around the mast anchor (the circle itself is rotation
+  invariant); the top-left is snapped to whole device pixels. In normal
+  flight and during windmilling autorotation the rotor is always above
+  14 rad/s, so the tail shows the blur disc in the air and the slow frames
+  only during spool-up and coast-down on the ground.
 - Ground shadow alpha fades from 0.92 on the pad to 0.50 at 3.2 m altitude.
 
 ## Reference numbers (`src/config.js` mirrors this table)
@@ -227,8 +309,17 @@ the autopilot, a drag-grab or arrow-key piloting is in command.
 | smoke min rotor speed / emission rate / max puffs | 12 rad/s / 9 /s / 48 |
 | smoke life / jet speed / downward kick / drag / buoyancy / spread | 0.95 s / 1.5 m/s / 0.45 m/s / 2.2 1/s / 0.5 m/s / 0.45 m/s |
 | exhaust port (sprite px from mast base) | (-5, +5) |
+| autorotation glide / touchdown sink targets | 2.2 m/s / 0.2 m/s |
+| autorotation flare altitude / linear slope k | 2.0 m / 1.0 1/s |
+| autorotation autopilot gain / accel clamp / pad speed | 3.0 1/s / 4.0 m/s^2 / 2.2 m/s |
+| autorotation manual flare / dump targets | +0.8 m/s / -4.2 m/s |
+| autorotation bleed trim / bleed rate / RPM floor | u 1.0 / 0.2 per s per u / 0.58 of hover RPM |
+| autorotation windmill time constant | 1.1 s |
+| engine-out hotkey | Ctrl+Alt+E |
+| tail rotor ratio / visual bands (stop / blur start / blur end) | 5x / 0.6 / 5 / 14 main-rotor rad/s |
+| sound effects (synthesized WebAudio, tray toggle) | default off |
 | world scale | 0.02 m per sprite px (at K=3: 150 logical px per m; a 1536 px desktop is ~10.2 m wide) |
 
 These are mirrored in `src/config.js`. Any tuning change must update both
 files and keep `npm test` (`tests/sim.test.js`, `tests/behaviour.test.js`,
-`tests/pilot.test.js`) green.
+`tests/pilot.test.js`, `tests/autorot.test.js`) green.

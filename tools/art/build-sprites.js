@@ -21,17 +21,20 @@ const W = 56, H = 26;
 
 // Materials: b body, w glass, o accent, s dark gear, r rotor, h hub, e detail.
 // Rows 0..25, inclusive x spans [x0, x1, ch]. Nose points right.
+// Since Increment 8 the tail rotor is no longer baked into the body: its old
+// columns (grid x 2..3, rows 5..9) are gone and tools/art/build-anim.js draws a
+// Codixel-rigged spinning tail-rotor overlay at the fin instead.
 const ROWS = [
   /*  0 rotor blade   */ [[15, 43, "r"]],
   /*  1 hub + droop   */ [[13, 15, "r"], [27, 30, "h"], [43, 45, "r"]],
   /*  2 hub + mast    */ [[27, 30, "h"], [28, 29, "h"]],
   /*  3 mast + fin    */ [[28, 29, "h"], [6, 7, "o"]],
   /*  4 cowl + fin    */ [[27, 33, "b"], [5, 7, "o"]],
-  /*  5               */ [[25, 35, "b"], [4, 7, "b"], [2, 3, "r"]],
-  /*  6               */ [[24, 37, "b"], [4, 7, "b"], [2, 3, "h"]],
-  /*  7               */ [[23, 39, "b"], [4, 7, "b"], [2, 3, "h"]],
-  /*  8 glass top     */ [[22, 41, "b"], [36, 40, "w"], [4, 7, "b"], [2, 3, "r"]],
-  /*  9               */ [[22, 44, "b"], [35, 43, "w"], [4, 7, "b"], [2, 3, "r"]],
+  /*  5               */ [[25, 35, "b"], [4, 7, "b"]],
+  /*  6               */ [[24, 37, "b"], [4, 7, "b"]],
+  /*  7               */ [[23, 39, "b"], [4, 7, "b"]],
+  /*  8 glass top     */ [[22, 41, "b"], [36, 40, "w"], [4, 7, "b"]],
+  /*  9               */ [[22, 44, "b"], [35, 43, "w"], [4, 7, "b"]],
   /* 10               */ [[21, 46, "b"], [33, 45, "w"], [4, 7, "b"]],
   /* 11               */ [[21, 48, "b"], [32, 46, "w"], [5, 7, "b"]],
   /* 12 boom + glass  */ [[8, 21, "b"], [5, 7, "b"], [21, 50, "b"], [32, 47, "w"]],

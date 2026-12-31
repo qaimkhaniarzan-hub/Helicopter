@@ -12,6 +12,9 @@
 // - Increment 7: skid gear compression on touchdown (a small visual spring on
 //   the body sprite driven by thrust and sink speed), a rotor-wash dust ring
 //   on the ground and softened exhaust smoke puffs, all from Codixel frames.
+// - Increment 8: engine-out autorotation (tray / Ctrl+Alt+E cuts the engine;
+//   the autopilot or the arrow-key pilot glides down and flares), a spinning
+//   tail rotor overlay and optional synthesized sound effects.
 
 const canvas = document.getElementById("stage");
 const ctx = canvas.getContext("2d");
@@ -21,6 +24,7 @@ const CFG = window.HeliConfig;
 const { createSim } = window.HeliSim;
 const { createBehaviour } = window.HeliBehaviour;
 const api = window.heli || null;
+const sfx = window.HeliSfx ? window.HeliSfx.createSfx() : null; // synthesized, off by default
 
 const manifestUrl = "../assets/generated/manifest.json";
 const spinAssetUrl = (file) => "../assets/generated/" + file;
@@ -29,6 +33,12 @@ const ROTOR_STOP = 0.6; // rad/s below which the drooped rest frame is used
 const BLUR_START = 10; // rad/s where the blur disc starts fading in
 const BLUR_END = 22; // rad/s where the rotor is fully the blur disc
 const BLUR_ALPHA = 0.92;
+// Tail rotor: turns TAIL_RATIO times faster than the main rotor and smears
+// into its blur disc earlier because of it.
+const TAIL_RATIO = 5.0;
+const TAIL_BLUR_START = 5; // main-rotor rad/s where the tail blur starts
+const TAIL_BLUR_END = 14; // main-rotor rad/s where the tail is fully blurred
+const TAIL_BLUR_ALPHA = 0.94;
 const HEADING_VX = 0.35; // m/s sideways speed needed to turn the nose around
 const SHADOW_ALT = 3.2; // m above the skid line for full shadow fade
 const PILOT_ARM_MS = 700; // ignore window blur this long after entering pilot mode
@@ -53,6 +63,7 @@ const view = {
   tilt: null,
   blurTilt: null,
   rotor: null,
+  tail: null,
   shadow: null,
   smoke: null,
   dust: null,
@@ -64,6 +75,7 @@ let last = 0;
 let acc = 0;
 let telemetryAt = 0;
 let rotorPhase = 0;
+let tailPhase = 0;
 let heading = 1;
 let paused = false;
 let hovered = false;
@@ -97,6 +109,8 @@ const dust = { playing: false, t: 0, dur: 1, strength: 0 }; // rotor-wash ground
 const smoke = { parts: [], emitAcc: 0 }; // exhaust puff trail
 let wasGrounded = false;
 let airVy = 0; // last vertical speed while airborne, for the touchdown kick
+let engineFlag = false; // last engineOut state mirrored to the tray checkbox
+let soundOn = false; // tray "Sound effects" toggle
 
 function log(...args) {
   console.log("[heli] " + args.map((a) => (typeof a === "string" ? a : JSON.stringify(a))).join(" "));
@@ -157,7 +171,8 @@ async function loadFrameList(meta) {
 async function loadAssets(manifest) {
   const S = manifest.sprites;
   const r = S.rotor;
-  const [tilt, blurTilt, rest, blur, shadow, smokeSet, dustSet, ...slow] = await Promise.all([
+  const tr = S.tail_rotor;
+  const [tilt, blurTilt, rest, blur, shadow, smokeSet, dustSet, ...restImages] = await Promise.all([
     loadSpriteSet(S.heli_tilt, 128),
     loadSpriteSet(S.rotor_blur_tilt, 16),
     loadImage(spinAssetUrl(r.frames.rest)),
@@ -166,7 +181,14 @@ async function loadAssets(manifest) {
     loadFrameList(S.smoke),
     loadFrameList(S.dust_ring),
     ...r.frames.slow.map((f) => loadImage(spinAssetUrl(f))),
+    ...tr.frames.slow.map((f) => loadImage(spinAssetUrl(f))),
+    loadImage(spinAssetUrl(tr.frames.rest)),
+    loadImage(spinAssetUrl(tr.frames.blur)),
   ]);
+  const slow = restImages.slice(0, r.frames.slow.length);
+  const tailSlow = restImages.slice(r.frames.slow.length, r.frames.slow.length + tr.frames.slow.length);
+  const tailRest = restImages[r.frames.slow.length + tr.frames.slow.length];
+  const tailBlur = restImages[r.frames.slow.length + tr.frames.slow.length + 1];
   return {
     tilt,
     blurTilt,
@@ -179,6 +201,15 @@ async function loadAssets(manifest) {
       blur,
       slow,
     },
+    tail: {
+      w: tr.w,
+      h: tr.h,
+      pivot: tr.pivot,
+      hubInBody: tr.hubInBody,
+      rest: tailRest,
+      blur: tailBlur,
+      slow: tailSlow,
+    },
     shadow: { w: S.shadow.w, h: S.shadow.h, img: shadow },
     smokeSet,
     dustSet,
@@ -189,6 +220,7 @@ function applyLoaded(assets) {
   view.tilt = assets.tilt;
   view.blurTilt = assets.blurTilt;
   view.rotor = assets.rotor;
+  view.tail = assets.tail;
   view.shadow = assets.shadow;
   view.smoke = assets.smokeSet;
   view.dust = assets.dustSet;
@@ -495,10 +527,10 @@ function enterPilot() {
   setHover(false);
   document.body.style.cursor = "default";
   sim.state.auto = false;
-  sim.setGovernor(true);
+  if (!sim.state.engineOut) sim.setGovernor(true);
   prev = { ...cur };
   acc = 0;
-  log({ event: "pilot-start", mode: behaviour.state.mode, x: +cur.x.toFixed(2), y: +cur.y.toFixed(2) });
+  log({ event: "pilot-start", mode: behaviour.state.mode, engineOut: sim.state.engineOut, x: +cur.x.toFixed(2), y: +cur.y.toFixed(2) });
 }
 
 // Hand control back to the autonomous state machine from wherever the craft
@@ -536,6 +568,28 @@ function requestExitPilot(reason) {
 function onPilot(next) {
   if (next) enterPilot();
   else finishPilot();
+}
+
+// Tray / Ctrl+Alt+E: engine failure demo. The sim's autorotation physics take
+// over from here: the behaviour flies glide/flare/touchdown when the autopilot
+// is in command, or the arrow-key pilot flies the same glide and flare by hand.
+function onEngineOut(next) {
+  if (!sim) return;
+  next = !!next;
+  engineFlag = next;
+  sim.setEngineOut(next);
+  if (sfx) {
+    if (next) sfx.engineCut();
+    else sfx.relight();
+  }
+  log({ event: next ? "engine-out" : "engine-relit-manual", mode: behaviour ? behaviour.state.mode : "", x: +cur.x.toFixed(2), y: +cur.y.toFixed(2) });
+}
+
+// Tray "Sound effects": synthesized WebAudio rotor/engine sounds, default off.
+function onSound(next) {
+  soundOn = !!next;
+  const ok = sfx ? sfx.setEnabled(soundOn) : false;
+  log({ event: "sound", on: soundOn, available: !!sfx, ok });
 }
 
 function onKeyDown(e) {
@@ -725,6 +779,7 @@ function frame(now) {
         if (s.grounded && !wasGrounded) {
           const sink = Math.max(0, -airVy);
           gear.vel += sink * FX.skidKick;
+          if (sfx) sfx.touchdown(sink);
           if (s.omega > FX.dustOmega) startDust(true, sink);
         } else if (!s.grounded) {
           airVy = s.vy;
@@ -736,6 +791,17 @@ function frame(now) {
       steps++;
     }
     if (steps === 24) acc = 0;
+
+    // The behaviour relights the engine after an autorotation landing; clear
+    // the tray checkbox when the sim state flips back on its own.
+    if (sim.state.engineOut !== engineFlag) {
+      engineFlag = sim.state.engineOut;
+      if (!engineFlag) {
+        if (api && api.engineRelit) api.engineRelit();
+        if (sfx) sfx.relight();
+        log({ event: "engine-relit", mode: behaviour.state.mode });
+      }
+    }
 
     if (!grab.held) {
       if (sim.state.vx > HEADING_VX) heading = 1;
@@ -751,8 +817,10 @@ function frame(now) {
     // Visual rotor phase integrates rotor speed (two-blade disc repeats every
     // pi, so slow frames are picked from |cos(phase)|).
     rotorPhase = (rotorPhase + iomega * dt) % (Math.PI * 2);
+    tailPhase = (tailPhase + iomega * TAIL_RATIO * dt) % (Math.PI * 2);
 
     updateFx(ix, iy, itheta, iomega, dt);
+    if (sfx) sfx.update({ omega: iomega, vx: sim.state.vx, vy: sim.state.vy, grounded: sim.state.grounded, engineOut: sim.state.engineOut, paused: false, dt });
     draw(ix, iy, itheta, iomega);
 
     // If the helicopter moves out from under a stationary hover cursor, drop
@@ -762,6 +830,7 @@ function frame(now) {
     }
   } else {
     acc = 0;
+    if (sfx) sfx.update({ omega: cur.omega, vx: 0, vy: 0, grounded: false, engineOut: sim ? sim.state.engineOut : false, paused: true, dt });
     draw(cur.x, cur.y, cur.theta, cur.omega);
   }
 
@@ -782,9 +851,12 @@ function frame(now) {
       omega: +cur.omega.toFixed(1),
       u: +s.u.toFixed(2),
       grounded: grab.held ? false : s.grounded,
+      engineOut: s.engineOut || undefined,
+      sound: soundOn || undefined,
       heading,
       leg: bs.leg,
       land: bs.mode === "landing" ? bs.landPhase : undefined,
+      autorot: bs.mode === "autorot" ? bs.autorotPhase : undefined,
       target: [+bs.targetX.toFixed(2), +bs.targetY.toFixed(2)],
       fx: {
         comp: +gear.comp.toFixed(2),
@@ -813,6 +885,45 @@ function rotorSlowIndex() {
   if (c > 0.68) return 1;
   if (c > 0.25) return 2;
   return 3;
+}
+
+function tailSlowIndex() {
+  // Two blades repeat every 180 degrees: four frames per half turn (0/45/90/135).
+  return Math.floor(((tailPhase % Math.PI) / Math.PI) * 4) & 3;
+}
+
+// Tail-rotor overlay in the anchor frame of the body (scale heading*K, K).
+// The hub offset follows the fuselage tilt like the tilt ladder does; the
+// spinning disc is round, so only its centre needs to rotate. The top-left is
+// snapped to device pixels so the nearest-neighbour blit stays crisp.
+function drawTailRotor(deg, iomega, K) {
+  const tail = view.tail;
+  if (!tail) return;
+  const anchor = view.manifest.sprites.heli_body.anchor;
+  const hx = tail.hubInBody.x - anchor.x, hy = tail.hubInBody.y - anchor.y;
+  const a = (deg * Math.PI) / 180;
+  const rx = hx * Math.cos(a) + hy * Math.sin(a);
+  const ry = -hx * Math.sin(a) + hy * Math.cos(a);
+  const u = Math.round((rx - tail.pivot.x) * K) / K;
+  const v = Math.round((ry - tail.pivot.y) * K) / K;
+  if (iomega < ROTOR_STOP) {
+    ctx.drawImage(tail.rest, u, v, tail.w, tail.h);
+    return;
+  }
+  const blurMix = clamp((iomega - TAIL_BLUR_START) / (TAIL_BLUR_END - TAIL_BLUR_START), 0, 1);
+  const slowAlpha = 1 - blurMix;
+  if (slowAlpha > 0.01) {
+    ctx.save();
+    ctx.globalAlpha = slowAlpha;
+    ctx.drawImage(tail.slow[tailSlowIndex()], u, v, tail.w, tail.h);
+    ctx.restore();
+  }
+  if (blurMix > 0.01) {
+    ctx.save();
+    ctx.globalAlpha = blurMix * TAIL_BLUR_ALPHA;
+    ctx.drawImage(tail.blur, u, v, tail.w, tail.h);
+    ctx.restore();
+  }
 }
 
 function drawShadow(x, y) {
@@ -894,6 +1005,9 @@ function draw(ix, iy, itheta, iomega) {
   const t = view.tilt;
   ctx.drawImage(tiltFrame, -t.pivot.x, -t.pivot.y, t.w, t.h);
 
+  // Tail rotor on the fin (behind the main rotor in draw order).
+  drawTailRotor(deg, iomega, K);
+
   // In anchor-relative coordinates the body top-left is (-anchor) and the
   // rotor top-left is body top-left + hubInBody - rotorPivot = (-22, -6).
   const anchor = view.manifest.sprites.heli_body.anchor;
@@ -953,4 +1067,6 @@ window.addEventListener("mouseout", (e) => {
 });
 if (api) api.onPause(onPause);
 if (api && api.onPilot) api.onPilot(onPilot);
+if (api && api.onEngineOut) api.onEngineOut(onEngineOut);
+if (api && api.onSound) api.onSound(onSound);
 init().catch((err) => log("init failed: " + (err && err.message ? err.message : String(err))));

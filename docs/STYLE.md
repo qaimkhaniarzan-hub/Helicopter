@@ -19,6 +19,7 @@ this sheet and must be produced through the Codixel pipeline in
 | Tilt-ladder frame | 100 x 64, pivot (49, 20) = rotor mast base |
 | Rotor overlay frame | 44 x 10, pivot (22, 5); hub centre in body = (29, 3) |
 | Blur tilt-ladder frame | 100 x 64, same pivot as the body tilt ladder |
+| Tail-rotor overlay frame | 14 x 14, pivot (7, 7); hub centre in body = (4, 8) |
 | Shadow sprite | 48 x 12 dithered ellipse |
 | Dust ring frame | 96 x 26, pivot (48, 13) = ground contact point under the craft |
 | Smoke puff frame | 10 x 10, pivot (5, 5) |
@@ -40,8 +41,8 @@ this sheet and must be produced through the Codixel pipeline in
   cool, highlights warm.
 - Glass: 4 tones of a cyan-teal ramp (`GLASS`), deep at the top, lighter at
   the sill.
-- Accents: 4-tone orange-red rescue ramp (`ACCENT`) for the stripe and fin
-  tip.
+- Accents: 4-tone orange-red rescue ramp (`ACCENT`) for the stripe, fin
+  tip and the tail-rotor blade tips.
 - Gear / rotor: 3-tone slate ramp (`DARK`).
 - One neutral dark outline colour (`OUTLINE`, never pure black).
 - Dither only where two bands meet. Total colours: 8-24 (current base: 14).
@@ -77,7 +78,22 @@ this sheet and must be produced through the Codixel pipeline in
   with two glass pixels, boom, orange stripe, struts, skid) shaded from the
   same `BODY` / `GLASS` / `ACCENT` / `DARK` ramps and outlined with `OUTLINE`
   through Codixel; saved at 16 x 16 and 2x (32 x 32).
-- Planned (not built yet): tail-rotor frames, optional SFX.
+- Tail rotor: the old baked dark box on the fin is gone from the body; it is
+  a separate overlay drawn on the near side of the fin. 14 x 14 frames,
+  pivot (7, 7), hub in body pixels (4, 8): the parked drooped frame
+  (`tail-rest`, blades at 22 deg sagging at the tips), four slow frames
+  stepping the 2-blade prop through 0/45/90/135 deg (blades repeat every
+  180 deg), and a dithered translucent blur disc (`tail-blur`). Each blade
+  is a crisp 2 px dark slate shaft (`DARK[1]`) with the outer two pixel
+  rows in rescue orange (`ACCENT[2]`; `ACCENT[1]` on the parked frame); the
+  hub is a 3x3 rounded slate cap lit from the top-left. The blur disc is
+  slate with a Bayer-dithered rim and a faint orange tip-stripe ring. The
+  renderer cross-fades slow frames to blur over main-rotor omega 5..14
+  rad/s; below 0.6 rad/s the rest frame is shown.
+- Sound effects (Increment 8, `src/sfx.js`): synthesized Web Audio only — no
+  audio files or samples. Rotor chop, turbine whine, airflow hiss and the
+  touchdown / engine-cut / relight cues are generated from oscillators,
+  filtered noise and gain envelopes; toggled from the tray, default off.
 
 ## Motion rules (Codixel "Real physics")
 

@@ -13,6 +13,9 @@
   //   cruise    visit random points, hold a hover at each for a moment
   //   landing   autopilot flies to a pad and presses the skids onto the ground
   //   spindown  collective at zero, rotor coasts down, still parked
+  //   autorot   engine failed in flight: glide down toward a pad, flare near
+  //             the ground, settle on the skids, then spindown -> rest and
+  //             the engine relights for the next flight
   //
   // Modes never skip ahead of the physics: every transition is triggered by
   // the sim state (rotor speed, arrival, ground contact).
@@ -32,7 +35,7 @@
     };
   }
 
-  const MODES = ["rest", "spoolup", "takeoff", "cruise", "landing", "spindown"];
+  const MODES = ["rest", "spoolup", "takeoff", "cruise", "landing", "spindown", "autorot"];
 
   function createBehaviour(sim, opt = {}) {
     const c = sim.config;
@@ -52,6 +55,7 @@
       targetY: sim.state.y,
       landPhase: "", // landing: "approach" -> "flare" -> "touchdown"
       flareY: 0, // current descent aim point during approach/flare
+      autorotPhase: "", // autorot: "glide" -> "flare" -> "touchdown"
     };
 
     function altRange() {
@@ -172,6 +176,22 @@
           sim.setGovernor(false);
           sim.control(0, 0);
           break;
+        case "autorot": {
+          // Engine failed in flight: pick a pad near where the glide will put
+          // us, glide down to flareAlt, flare, settle, then coast down to rest.
+          s.auto = false;
+          sim.setGovernor(false);
+          st.holding = false;
+          st.timer = 0;
+          st.autorotPhase = "glide";
+          const b = sim.bounds;
+          const A = c.AUTOROT;
+          const tGlide = Math.max(0, s.y - b.minY - A.flareAlt) / A.vAuto;
+          const reach = clamp(s.x + s.vx * tGlide * 0.8 + rand(-0.9, 0.9), b.minX + 0.4, Math.max(b.minX + 0.4, b.maxX - 0.4));
+          st.targetX = reach;
+          st.targetY = b.minY;
+          break;
+        }
         default:
           throw new Error("unknown behaviour mode " + mode);
       }
@@ -188,11 +208,21 @@
 
     function update(dt = c.DT) {
       const s = sim.state;
+      // Engine failure in flight hands the craft to the autorotation mode; on
+      // the ground a spool-up attempt is abandoned and the rotor just coasts.
+      if (s.engineOut) {
+        if (st.mode === "spoolup") enter("spindown");
+        else if (!s.grounded && st.mode !== "autorot" && st.mode !== "spindown" && st.mode !== "rest") enter("autorot");
+      }
       switch (st.mode) {
         case "rest":
-          // Stay parked; the sim holds the skids on the ground.
+          // Stay parked; the sim holds the skids on the ground. A parked
+          // helicopter whose engine was cut relights for the next flight.
           st.timer = Math.max(0, st.timer - dt);
-          if (st.timer <= 0) enter("spoolup");
+          if (st.timer <= 0) {
+            if (s.engineOut) sim.setEngineOut(false);
+            enter("spoolup");
+          }
           break;
 
         case "spoolup":
@@ -291,6 +321,52 @@
             enter("rest");
           }
           break;
+
+        case "autorot": {
+          const b = sim.bounds;
+          const ground = b.minY;
+          const A = c.AUTOROT;
+          if (!s.engineOut) {
+            // Engine relit mid-event (tray toggled off): resume normal flight.
+            enter(s.grounded ? "spoolup" : "takeoff");
+            break;
+          }
+          if (s.grounded) {
+            // Touchdown: drop collective, let the skids settle, then coast down.
+            st.autorotPhase = "touchdown";
+            sim.control(0, 0);
+            const settled =
+              Math.abs(s.vx) < B.settleHorizSpeed &&
+              Math.abs(s.vy) < B.settleVertSpeed &&
+              Math.abs(s.y - ground) < 0.02;
+            if (settled) {
+              st.timer += dt;
+              if (st.timer >= B.settleTime) enter("spindown");
+            } else {
+              st.timer = 0;
+            }
+            break;
+          }
+          st.timer = 0;
+          const alt = s.y - ground;
+          let vyT, ayFF = 0;
+          if (alt > A.flareAlt) {
+            st.autorotPhase = "glide";
+            vyT = -A.vAuto;
+          } else {
+            // Flare: sink target falls linearly from vAuto at flareAlt to
+            // vTouch at the skid line, with the matching feed-forward
+            // deceleration so the collective stays off its stop.
+            st.autorotPhase = "flare";
+            const k = (A.vAuto - A.vTouch) / A.flareAlt;
+            const sink = A.vTouch + k * Math.max(0, alt);
+            vyT = -sink;
+            ayFF = k * sink;
+          }
+          st.targetY = ground;
+          sim.autorotate(st.targetX, vyT, ayFF);
+          break;
+        }
       }
       return st;
     }

@@ -5,16 +5,24 @@ const path = require("node:path");
 
 // Transparent, frameless, always-on-top overlay window (Increment 6 adds
 // click-through hit-testing, drag interaction, a tray menu, and arrow-key
-// pilot mode toggled from the tray or with Ctrl+Alt+P).
+// pilot mode toggled from the tray or with Ctrl+Alt+P; Increment 8 adds the
+// engine-out autorotation demo on Ctrl+Alt+E and a synthesized sound toggle).
 const PILOT_HOTKEY = "CommandOrControl+Alt+P";
+const ENGINE_HOTKEY = "CommandOrControl+Alt+E";
 let win = null;
 let tray = null;
 let trayMenu = null;
 let paused = false;
 let interactive = false;
 let pilot = false;
+let engineOut = false;
+let sound = false;
 
 const ASSETS = path.join(__dirname, "..", "assets", "generated");
+
+// Synthesized rotor/engine sounds (toggled from the tray) must be allowed to
+// start without a click on the transparent overlay.
+app.commandLine.appendSwitch("autoplay-policy", "no-user-gesture-required");
 
 // Click-through by default. Electron forwards mousemove while ignoring mouse
 // events, so the renderer can ask to become interactive when the cursor is
@@ -33,6 +41,8 @@ function buildTrayMenu() {
     { label: paused ? "Resume flight" : "Pause flight", click: () => setPaused(!paused) },
     { type: "separator" },
     { label: "Pilot with arrow keys (Ctrl+Alt+P)", type: "checkbox", checked: pilot, click: () => setPilot(!pilot) },
+    { label: "Cut engine — autorotation demo (Ctrl+Alt+E)", type: "checkbox", checked: engineOut, click: () => setEngineOut(!engineOut) },
+    { label: "Sound effects", type: "checkbox", checked: sound, click: () => setSound(!sound) },
     { type: "separator" },
     { label: "Quit HeliDesk", click: () => app.quit() },
   ]);
@@ -43,9 +53,32 @@ function buildTrayMenu() {
         ? "HeliDesk — paused"
         : pilot
           ? "HeliDesk — you have the controls (Esc or click away to hand back)"
-          : "HeliDesk — flying (Ctrl+Alt+P to pilot)"
+          : engineOut
+            ? "HeliDesk — engine out: autorotation"
+            : "HeliDesk — flying (Ctrl+Alt+P to pilot)"
     );
   }
+}
+
+// Engine failure demo: the renderer puts the sim into autorotation and, after
+// the emergency landing, relights the engine itself and reports back through
+// heli:engine-relit so the tray checkbox clears.
+function setEngineOut(next) {
+  next = !!next;
+  if (next === engineOut) return;
+  engineOut = next;
+  buildTrayMenu();
+  if (win && !win.isDestroyed()) win.webContents.send("heli:engine-out", engineOut);
+  console.log("[main] engine out " + engineOut);
+}
+
+function setSound(next) {
+  next = !!next;
+  if (next === sound) return;
+  sound = next;
+  buildTrayMenu();
+  if (win && !win.isDestroyed()) win.webContents.send("heli:sound", sound);
+  console.log("[main] sound " + sound);
 }
 
 function setPaused(next) {
@@ -154,6 +187,8 @@ ipcMain.on("heli:renderer-ready", (event) => {
   if (!win || event.sender !== win.webContents) return;
   win.webContents.send("heli:pause", paused);
   win.webContents.send("heli:pilot", pilot);
+  win.webContents.send("heli:engine-out", engineOut);
+  win.webContents.send("heli:sound", sound);
 });
 
 ipcMain.on("heli:exit-pilot", (event) => {
@@ -161,11 +196,20 @@ ipcMain.on("heli:exit-pilot", (event) => {
   setPilot(false);
 });
 
+// The renderer relights the engine after an autorotation landing; just clear
+// the tray checkbox (the sim state is already updated in the renderer).
+ipcMain.on("heli:engine-relit", (event) => {
+  if (!win || event.sender !== win.webContents) return;
+  setEngineOut(false);
+});
+
 app.whenReady().then(() => {
   createWindow();
   createTray();
   const hotkeyOk = globalShortcut.register(PILOT_HOTKEY, () => setPilot(!pilot));
   console.log("[main] pilot hotkey Ctrl+Alt+P " + (hotkeyOk ? "registered" : "FAILED"));
+  const engineOk = globalShortcut.register(ENGINE_HOTKEY, () => setEngineOut(!engineOut));
+  console.log("[main] engine hotkey Ctrl+Alt+E " + (engineOk ? "registered" : "FAILED"));
 
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();

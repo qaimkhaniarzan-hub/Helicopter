@@ -4,6 +4,7 @@ const { contextBridge, ipcRenderer } = require("electron");
 
 // Increment 6 bridge: let the renderer ask for mouse interactivity when the
 // cursor is over the helicopter, and receive tray pause/resume commands.
+// Increment 8 adds the engine-out demo toggle and the sound-effects toggle.
 contextBridge.exposeInMainWorld("heli", {
   version: "0.1.0",
   setInteractive(interactive) {
@@ -24,5 +25,18 @@ contextBridge.exposeInMainWorld("heli", {
   },
   exitPilot() {
     ipcRenderer.send("heli:exit-pilot");
+  },
+  onEngineOut(callback) {
+    const listener = (_event, on) => callback(!!on);
+    ipcRenderer.on("heli:engine-out", listener);
+    return () => ipcRenderer.removeListener("heli:engine-out", listener);
+  },
+  engineRelit() {
+    ipcRenderer.send("heli:engine-relit");
+  },
+  onSound(callback) {
+    const listener = (_event, on) => callback(!!on);
+    ipcRenderer.on("heli:sound", listener);
+    return () => ipcRenderer.removeListener("heli:sound", listener);
   },
 });

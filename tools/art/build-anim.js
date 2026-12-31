@@ -132,6 +132,75 @@ function rotorBlurFrame() {
   return b;
 }
 
+// ------------------------------------------------------- tail rotor (Inc. 8)
+// The tail rotor is a separate overlay at the fin: a small two-blade prop
+// seen face-on, with the rescue-orange tip stripes from the livery. Canvas
+// 14x14 with the hub at TAIL_PIVOT; the renderer places the frame so that
+// TAIL_HUB is the hub centre in body-sprite pixels. Slow frames step the
+// blade through 45 degrees (two blades repeat every 180 degrees); the blur
+// frame is a dithered translucent disc with a hint of the orange tip ring.
+const TAIL_W = 14, TAIL_H = 14;
+const TAIL_PIVOT = { x: 7, y: 7 };
+const TAIL_HUB = { x: 4, y: 8 }; // hub in body sprite pixels
+const TAIL_R = 6.2; // blade tip radius (px)
+const TAIL_ANGLES = [0, 45, 90, 135];
+
+function drawTailBlade(b, deg, opt = {}) {
+  const cx = TAIL_PIVOT.x, cy = TAIL_PIVOT.y;
+  const a = (deg * Math.PI) / 180;
+  const dx = Math.sin(a), dy = -Math.cos(a);
+  // Dense ray samples, each painting two adjacent pixels so the blade stays
+  // a crisp 2px thick at every angle (vertical, diagonal and horizontal).
+  for (const s of [-1, 1]) {
+    for (let r = 1.1; r <= TAIL_R + 0.05; r += 0.3) {
+      const px = Math.round(cx + dx * r * s);
+      let py = Math.round(cy + dy * r * s);
+      if (opt.droop && r > 3.8) py += 1; // parked blades sag at the tips
+      const c = r > TAIL_R - 1.65 ? (opt.droop ? ACCENT[1] : ACCENT[2]) : DARK[1];
+      b.pset(px, py, c);
+      b.pset(px + 1, py, c);
+    }
+  }
+}
+
+function drawTailHub(b) {
+  const hx = TAIL_PIVOT.x, hy = TAIL_PIVOT.y;
+  // 3x3 rounded hub, lit from the top-left like the fuselage.
+  const px = [
+    [hx - 1, hy - 1, DARK[2]], [hx, hy - 1, DARK[2]], [hx + 1, hy - 1, DARK[1]],
+    [hx - 1, hy, DARK[2]], [hx, hy, DARK[2]], [hx + 1, hy, DARK[1]],
+    [hx - 1, hy + 1, DARK[1]], [hx, hy + 1, DARK[1]], [hx + 1, hy + 1, DARK[0]],
+  ];
+  for (const [x, y, c] of px) b.pset(x, y, c);
+}
+
+function tailRotorFrame(deg, opt = {}) {
+  const b = new P.Buf(TAIL_W, TAIL_H);
+  drawTailBlade(b, deg, opt);
+  drawTailHub(b);
+  return b;
+}
+
+function tailRotorBlurFrame() {
+  const b = new P.Buf(TAIL_W, TAIL_H);
+  const cx = TAIL_PIVOT.x + 0.5, cy = TAIL_PIVOT.y + 0.5;
+  const [dr, dg, db] = rgbOf(DARK[1]);
+  const [ar, ag, ab] = rgbOf(ACCENT[2]);
+  const R = TAIL_R + 0.4;
+  for (let y = 0; y < TAIL_H; y++)
+    for (let x = 0; x < TAIL_W; x++) {
+      const dx = x + 0.5 - cx, dy = y + 0.5 - cy;
+      const r2 = (dx * dx + dy * dy) / (R * R);
+      if (r2 > 1) continue;
+      const even = ((x + y) & 1) === 0;
+      if (r2 < 0.28) b.pset(x, y, rgba(dr, dg, db, even ? 0xd8 : 0x78)); // hub core
+      else if (r2 < 0.62) b.pset(x, y, rgba(dr, dg, db, even ? 0x98 : 0x34)); // blade body
+      else if (r2 < 0.84) b.pset(x, y, rgba(ar, ag, ab, even ? 0x5c : 0x14)); // tip stripe ring
+      else if (even) b.pset(x, y, rgba(dr, dg, db, 0x40)); // dithered rim
+    }
+  return b;
+}
+
 // Tray icon: 14x14 hand-authored mini helicopter (nose right), outlined to
 // 16x16 and saved with a 2x @2x representation. All colours come from the
 // same Codixel ramps as the main sprite.
@@ -321,6 +390,15 @@ function writeAll() {
   const blur = rotorBlurFrame();
   P.save(blur, path.join(OUT, "rotor-blur.png"));
   const blurTiltFrames = buildBlurLadder(blur);
+  const tailSlow = TAIL_ANGLES.map((deg, i) => {
+    const buf = tailRotorFrame(deg);
+    P.save(buf, path.join(OUT, `tail-${i}.png`));
+    return `tail-${i}.png`;
+  });
+  const tailRest = tailRotorFrame(22, { droop: true });
+  P.save(tailRest, path.join(OUT, "tail-rest.png"));
+  const tailBlur = tailRotorBlurFrame();
+  P.save(tailBlur, path.join(OUT, "tail-blur.png"));
   const shadow = shadowFrame();
   P.save(shadow, path.join(OUT, "shadow.png"));
   const tray = buildTrayIcon();
@@ -373,6 +451,15 @@ function writeAll() {
     max: TILT_MAX,
     frames: blurTiltFrames,
   };
+  manifest.sprites.tail_rotor = {
+    w: TAIL_W,
+    h: TAIL_H,
+    pivot: TAIL_PIVOT,
+    // tail-rotor hub centre relative to the body sprite's top-left (sprite pixels)
+    hubInBody: TAIL_HUB,
+    frames: { rest: "tail-rest.png", slow: tailSlow, blur: "tail-blur.png" },
+    translucent: true, // the blur disc uses per-pixel alpha
+  };
   manifest.sprites.shadow = { file: "shadow.png", w: SHADOW_W, h: SHADOW_H };
   manifest.sprites.tray_icon = {
     file: "tray-icon.png",
@@ -406,6 +493,9 @@ function writeAll() {
     rest,
     slow: slow.length,
     blur,
+    tailSlow,
+    tailRest,
+    tailBlur,
     shadow,
     tray,
     smokeFiles,
@@ -418,6 +508,8 @@ module.exports = {
   tiltSuffix,
   rotorFrame,
   rotorBlurFrame,
+  tailRotorFrame,
+  tailRotorBlurFrame,
   shadowFrame,
   smokeFrame,
   dustFrame,
@@ -425,6 +517,9 @@ module.exports = {
   buildBlurLadder,
   TILT_PIVOT,
   ROTOR_PIVOT,
+  TAIL_PIVOT,
+  TAIL_HUB,
+  TAIL_ANGLES,
   DUST_PIVOT,
   SMOKE_N,
   DUST_N,
@@ -443,6 +538,35 @@ if (require.main === module) {
     rot.push({ buf: P.load(path.join(OUT, f)), label: f.replace("rotor-", "").replace(".png", ""), scale: 5 });
   }
   P.save(P.sheet(rot, { cols: 3, gap: 6, bg: [26, 28, 36], check: [48, 52, 64], labelScale: 1 }), path.join(TMP, "_rotor-sheet.png"));
+  // Tail-rotor review sheet: the frames at 10x plus the body with each frame
+  // composited at the hub position (body at 4x) so placement can be judged.
+  const tailSheet = [];
+  const tailFrames = ["tail-rest.png", "tail-0.png", "tail-1.png", "tail-2.png", "tail-3.png", "tail-blur.png"];
+  for (const f of tailFrames) tailSheet.push({ buf: P.load(path.join(OUT, f)), label: f.replace("tail-", "").replace(".png", ""), scale: 10 });
+  for (const f of tailFrames) {
+    const comp = new P.Buf(r.body.w, r.body.h);
+    comp.px.set(r.body.px);
+    const tf = P.load(path.join(OUT, f));
+    const ox = TAIL_HUB.x - TAIL_PIVOT.x, oy = TAIL_HUB.y - TAIL_PIVOT.y;
+    for (let y = 0; y < tf.h; y++)
+      for (let x = 0; x < tf.w; x++) {
+        const c = tf.px[y * tf.w + x];
+        if (!(c >>> 24)) continue;
+        const px = ox + x, py = oy + y;
+        if (px < 0 || py < 0 || px >= comp.w || py >= comp.h) continue;
+        const i = py * comp.w + px;
+        if ((c >>> 24) === 255) comp.px[i] = c;
+        else if ((comp.px[i] >>> 24) === 0) comp.px[i] = c;
+        else {
+          const a = (c >>> 24) / 255;
+          const [br, bg, bb] = P.unpack(comp.px[i]);
+          const [fr, fg, fb] = P.unpack(c);
+          comp.px[i] = rgba(Math.round(br + (fr - br) * a), Math.round(bg + (fg - bg) * a), Math.round(bb + (fb - bb) * a), 255);
+        }
+      }
+    tailSheet.push({ buf: comp, label: "body+" + f.replace("tail-", "").replace(".png", ""), scale: 3 });
+  }
+  P.save(P.sheet(tailSheet, { cols: 6, gap: 6, bg: [26, 28, 36], check: [48, 52, 64], labelScale: 1 }), path.join(TMP, "_tail-rotor-sheet.png"));
   P.save(r.tray.icon.scaled(8), path.join(TMP, "_tray-icon-8x.png"));
   P.save(r.tray.hi.scaled(4), path.join(TMP, "_tray-icon-2x-4x.png"));
   // FX review sheet: dust rings at 3x and smoke puffs at 8x on a dark checker.
@@ -458,6 +582,8 @@ if (require.main === module) {
     Object.keys(r.tiltFrames).length,
     "rotor frames",
     r.slow + 2,
+    "tail rotor frames",
+    r.tailSlow.length + 2,
     "shadow",
     r.shadow.w + "x" + r.shadow.h,
     "tray icon",
