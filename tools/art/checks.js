@@ -76,7 +76,11 @@ if (manifest.version !== 1) bad("manifest version must be 1");
 for (const [name, entry] of Object.entries(manifest.sprites || {})) {
   if (entry.file && entry.anchor && entry.hitbox) checkSprite(name, entry);
   else if (entry.frames || entry.pivot) checkFrames(name, entry);
-  else if (entry.file) { console.log(name); checkFile(name, entry.file, entry.w, entry.h); }
+  else if (entry.file) {
+    console.log(name);
+    checkFile(name, entry.file, entry.w, entry.h);
+    if (entry.at2x) checkFile(name + " @2x", entry.at2x, entry.w * 2, entry.h * 2);
+  }
   else bad(`${name}: unrecognised manifest entry`);
 }
 

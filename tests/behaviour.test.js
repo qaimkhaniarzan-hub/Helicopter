@@ -81,6 +81,40 @@ test("behaviour picks varied cruise targets and alternates sides of the screen",
   assert.ok(beh.state.leg >= 0);
 });
 
+test("grab release: near the pad it settles into landing/spindown, airborne it recovers via takeoff", () => {
+  // Airborne release.
+  const air = createSim({ bounds: BOUNDS, x: 5.0, y: 3.2, vx: 0, vy: 0, omega: CFG.OMEGA_HOVER, u: 1, auto: false });
+  const ba = createBehaviour(air, { seed: 5 });
+  ba.resumeFromGrab();
+  assert.equal(ba.state.mode, "takeoff");
+  assert.equal(air.state.auto, true);
+  assert.ok(Math.abs(ba.state.targetX - 5.0) < 1e-9);
+  let airModes = [ba.state.mode];
+  for (let i = 0; i < Math.round(18 / CFG.DT); i++) {
+    const before = ba.state.mode;
+    ba.update(CFG.DT);
+    if (ba.state.mode !== before) airModes.push(ba.state.mode);
+    air.step(CFG.DT);
+  }
+  assert.ok(airModes.includes("cruise"), `airborne release never resumed cruise: ${airModes.join(" -> ")}`);
+  assert.ok(air.state.y > BOUNDS.minY + 0.5);
+
+  // Ground release.
+  const ground = createSim({ bounds: BOUNDS, x: 3.4, y: CFG.SKID_DROP, vx: 0, vy: 0, omega: CFG.OMEGA_HOVER, u: 1, auto: false });
+  const bg = createBehaviour(ground, { seed: 5 });
+  bg.resumeFromGrab();
+  assert.equal(bg.state.mode, "landing");
+  const groundModes = [bg.state.mode];
+  for (let i = 0; i < Math.round(14 / CFG.DT); i++) {
+    const before = bg.state.mode;
+    bg.update(CFG.DT);
+    if (bg.state.mode !== before) groundModes.push(bg.state.mode);
+    ground.step(CFG.DT);
+  }
+  assert.ok(groundModes.includes("spindown"), `ground release never settled into spindown: ${groundModes.join(" -> ")}`);
+  assert.ok(Math.abs(ground.state.y - CFG.SKID_DROP) < 1e-9);
+});
+
 test("behaviour is deterministic for a given seed", () => {
   const a = runCycle(30, 99);
   const b = runCycle(30, 99);

@@ -70,7 +70,52 @@ A full cycle takes roughly 36 s: initial rest 2 s, spool-up ~3.9 s, takeoff
 ~2.8 s, 3-5 cruise legs of ~2-3 s plus 1.2-2.8 s holds, landing ~4 s,
 spin-down ~8 s, then a 3-6 s rest.
 
+## Manual control and interaction (Increment 6)
+
+The overlay is click-through by default
+(`setIgnoreMouseEvents(true, { forward: true })`). The renderer hit-tests the
+current frame's opaque pixels via an alpha bitmask (body frame with 2 px
+tolerance, plus the blur disc with 1 px while the rotor turns); when the
+cursor is over the helicopter it asks main to make the window interactive and
+shows a grab cursor, and releases it when the cursor moves off. Every manual
+path hands back through `behaviour.resumeFromGrab()`: near the pad and slow
+-> `landing` (settle, then spindown), anywhere else -> `takeoff` (stabilise at
+mid altitude, then cruise).
+
+- **Drag-grab.** Holding the left button on the sprite carries the craft with
+  a spring-damper in world metres, `p'' = k(target - p) - c p'` (stiffness
+  110 1/s^2, damping 15 1/s, damping ratio ~0.72) chasing the pointer minus
+  the grab offset; the target is clamped to the work-area bounds, with extra
+  ground friction (8 1/s) on the skid line. Tilt follows the spring's
+  horizontal acceleration like the autopilot's thrust-vector demand
+  (`atan2(-ax, g + max(ay, 0))`, same `tau_tilt`). The rotor is held at hover
+  RPM while carried. On release the sim is synced to the spring state with
+  `releaseVelScale` of the hand velocity (clamped to 6 m/s horizontal, 4 m/s
+  vertical), so a flick throws the craft and the autopilot recovers.
+- **Arrow-key piloting.** The tray item "Pilot with arrow keys" (or the global
+  shortcut Ctrl+Alt+P) makes the overlay focusable and hands control to
+  `sim.pilot(tilt, climb)` with the governor on and autopilot off. Left/right
+  (or A/D) bank, up/down (or W/S) climb/descend. `tilt` commands
+  `-tilt * tiltScale * MAX_TILT` (right = nose down, 21 deg at full press).
+  `climb` selects a vertical-speed target (0 when released; +2.0 m/s full up,
+  -1.8 m/s full down) tracked by `ay = clamp(kdVel * (vyTarget - vy),
+  +-maxAccel)`, and the collective is
+  `u = m * (g + ay) / (cos(theta) * kT * omega^2)` clamped to
+  `[0, collective_max]`. With neutral keys this is a bank-compensated altitude
+  hold; with a slow rotor the collective saturates at `collective_max` (1.25
+  needs `omega >= 40 / sqrt(1.25) = 35.8 rad/s`), so a parked craft lifts off
+  into a low hover of a few centimetres once the rotor can carry it instead of
+  climbing away. Esc, clicking another window (after the 0.7 s arming delay),
+  pausing, or unticking the tray item ends pilot mode and hands back to the
+  autopilot from the current state.
+- **Pause / resume / quit.** The tray menu pauses or resumes the sim (freezes
+  the fixed-step loop and ends pilot mode) and quits the app. The tray icon
+  shows the mini helicopter from `tray-icon.png`.
+
 ## Animation mapping (renderer)
+
+These mappings depend only on the sim state, so they are identical whether
+the autopilot, a drag-grab or arrow-key piloting is in command.
 
 - The rotor visual state derives from `omega`, never from a timer: below
   `0.6 rad/s` the drooped rest frame is drawn; while turning up/down the
@@ -109,8 +154,16 @@ spin-down ~8 s, then a 3-6 s rest.
 | behaviour landing drift / touchdown press | 1.8 m / 0.12 m |
 | behaviour settle time / speed thresholds | 0.6 s / 0.3 m/s horiz, 0.25 m/s vert |
 | rotor visual bands (stop / blur start / blur end) | 0.6 / 10 / 22 rad/s |
+| grab spring stiffness / damping / ground friction | 110 1/s^2 / 15 1/s / 8 1/s |
+| grab release velocity scale / clamps | 0.55 / 6 m/s horiz, 4 m/s vert |
+| hit-test tolerance (body / blur disc) | 2 px / 1 px |
+| pilot tilt scale | 0.7 of MAX_TILT (21 deg) |
+| pilot vertical speed targets (up / down) | 2.0 m/s / 1.8 m/s |
+| pilot vertical damping / accel clamp | 3.0 1/s / 5.0 m/s^2 |
+| pilot hand-back pad margin / speed | 0.45 m above skid line / 2.0 m/s |
+| pilot arming delay / hotkey | 700 ms / Ctrl+Alt+P |
 | world scale | 0.02 m per sprite px (at K=3: 150 logical px per m; a 1536 px desktop is ~10.2 m wide) |
 
 These are mirrored in `src/config.js`. Any tuning change must update both
-files and keep `npm test` (`tests/sim.test.js`, `tests/behaviour.test.js`)
-green.
+files and keep `npm test` (`tests/sim.test.js`, `tests/behaviour.test.js`,
+`tests/pilot.test.js`) green.

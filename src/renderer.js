@@ -1,9 +1,14 @@
 "use strict";
 
-// Increment 5: hand-free overlay helicopter.
-// The fixed-step sim + behaviour state machine run in world metres; the
-// renderer maps metres to device pixels, interpolates between 120 Hz states
-// and draws the Codixel tilt-ladder body, RPM-driven rotor frames and shadow.
+// HeliDesk overlay renderer.
+// - Fixed-step sim + behaviour state machine run in world metres (120 Hz);
+//   the renderer maps metres to device pixels, interpolates between states
+//   and draws the Codixel tilt-ladder body, RPM-driven rotor and shadow.
+// - Increment 6: pixel hit-testing drives click-through toggling (via the
+//   preload bridge), drag-grab uses a spring-damper follow with tilt, the
+//   tray's pause/resume freezes or resumes the simulation, and the tray's
+//   "Pilot with arrow keys" hands manual control to the keyboard until Esc,
+//   a click away, or toggling it off (then the autopilot resumes from here).
 
 const canvas = document.getElementById("stage");
 const ctx = canvas.getContext("2d");
@@ -12,6 +17,7 @@ ctx.imageSmoothingEnabled = false;
 const CFG = window.HeliConfig;
 const { createSim } = window.HeliSim;
 const { createBehaviour } = window.HeliBehaviour;
+const api = window.heli || null;
 
 const manifestUrl = "../assets/generated/manifest.json";
 const spinAssetUrl = (file) => "../assets/generated/" + file;
@@ -22,6 +28,19 @@ const BLUR_END = 22; // rad/s where the rotor is fully the blur disc
 const BLUR_ALPHA = 0.92;
 const HEADING_VX = 0.35; // m/s sideways speed needed to turn the nose around
 const SHADOW_ALT = 3.2; // m above the skid line for full shadow fade
+const PILOT_ARM_MS = 700; // ignore window blur this long after entering pilot mode
+
+// Arrow keys (plus WASD) in pilot mode.
+const PILOT_KEYS = {
+  ArrowLeft: "left",
+  KeyA: "left",
+  ArrowRight: "right",
+  KeyD: "right",
+  ArrowUp: "up",
+  KeyW: "up",
+  ArrowDown: "down",
+  KeyS: "down",
+};
 
 const view = {
   K: 1,
@@ -40,7 +59,31 @@ let acc = 0;
 let telemetryAt = 0;
 let rotorPhase = 0;
 let heading = 1;
+let paused = false;
+let hovered = false;
+let lastDraw = null;
+
+// cur = latest fixed-step state, prev = state before it (for interpolation).
 let prev = { x: 0, y: 0, theta: 0, omega: 0 };
+let cur = { x: 0, y: 0, theta: 0, omega: 0 };
+
+const pointer = { clientX: 0, clientY: 0, inside: false };
+const grab = {
+  held: false,
+  pos: { x: 0, y: 0 },
+  vel: { x: 0, y: 0 },
+  theta: 0,
+  offX: 0,
+  offY: 0,
+};
+const pilot = {
+  on: false,
+  left: false,
+  right: false,
+  up: false,
+  down: false,
+  armAt: 0, // performance.now() after which losing focus exits pilot mode
+};
 
 function log(...args) {
   console.log("[heli] " + args.map((a) => (typeof a === "string" ? a : JSON.stringify(a))).join(" "));
@@ -59,23 +102,44 @@ function loadImage(src) {
   });
 }
 
-async function loadSpriteSet(meta) {
+// Alpha bitmask for pixel-accurate hit-testing of a loaded frame.
+function buildMask(img, w, h, alphaMin) {
+  const c = document.createElement("canvas");
+  c.width = w;
+  c.height = h;
+  const g = c.getContext("2d", { willReadFrequently: true });
+  g.imageSmoothingEnabled = false;
+  g.drawImage(img, 0, 0, w, h);
+  const data = g.getImageData(0, 0, w, h).data;
+  const mask = new Uint8Array(w * h);
+  for (let i = 0; i < w * h; i++) if (data[i * 4 + 3] >= alphaMin) mask[i] = 1;
+  return { w, h, mask };
+}
+
+async function loadSpriteSet(meta, alphaMin) {
   const imgs = new Map();
+  const masks = new Map();
   const keys = Object.keys(meta.frames);
   await Promise.all(
     keys.map(async (k) => {
-      imgs.set(k, await loadImage(spinAssetUrl(meta.frames[k])));
+      const img = await loadImage(spinAssetUrl(meta.frames[k]));
+      imgs.set(k, img);
+      try {
+        masks.set(k, buildMask(img, meta.w, meta.h, alphaMin));
+      } catch (err) {
+        log("mask failed for " + meta.frames[k] + ": " + (err && err.message ? err.message : String(err)));
+      }
     })
   );
-  return { w: meta.w, h: meta.h, pivot: meta.pivot, step: meta.step, max: meta.max, imgs };
+  return { w: meta.w, h: meta.h, pivot: meta.pivot, step: meta.step, max: meta.max, imgs, masks };
 }
 
 async function loadAssets(manifest) {
   const S = manifest.sprites;
   const r = S.rotor;
   const [tilt, blurTilt, rest, blur, shadow, ...slow] = await Promise.all([
-    loadSpriteSet(S.heli_tilt),
-    loadSpriteSet(S.rotor_blur_tilt),
+    loadSpriteSet(S.heli_tilt, 128),
+    loadSpriteSet(S.rotor_blur_tilt, 16),
     loadImage(spinAssetUrl(r.frames.rest)),
     loadImage(spinAssetUrl(r.frames.blur)),
     loadImage(spinAssetUrl(S.shadow.file)),
@@ -147,45 +211,395 @@ async function init() {
   });
   const seed = (Date.now() ^ Math.floor(Math.random() * 0xffffffff)) >>> 0;
   behaviour = createBehaviour(sim, { seed });
-  prev = { x: sim.state.x, y: sim.state.y, theta: sim.state.theta, omega: sim.state.omega };
-  log({ scaled: manifest.scale, K: view.K, pxPerM: +view.pxPerM.toFixed(2), bounds: b, seed });
+  cur = { x: sim.state.x, y: sim.state.y, theta: sim.state.theta, omega: sim.state.omega };
+  prev = { ...cur };
+  log({
+    scaled: manifest.scale,
+    K: view.K,
+    pxPerM: +view.pxPerM.toFixed(2),
+    bounds: b,
+    seed,
+    masks: { tilt: view.tilt.masks.size, blur: view.blurTilt.masks.size },
+  });
 
+  if (api) api.rendererReady();
   last = performance.now();
   requestAnimationFrame(frame);
 }
 
+// ---------------------------------------------------------------- hit testing
+
+function testMask(m, ix, iy, pad) {
+  if (!m) return false;
+  for (let oy = -pad; oy <= pad; oy++) {
+    for (let ox = -pad; ox <= pad; ox++) {
+      if (ox * ox + oy * oy > pad * pad + pad) continue;
+      const x = ix + ox, y = iy + oy;
+      if (x >= 0 && y >= 0 && x < m.w && y < m.h && m.mask[y * m.w + x]) return true;
+    }
+  }
+  return false;
+}
+
+function hitTest(clientX, clientY) {
+  if (!lastDraw || !lastDraw.bodyMask) return false;
+  const dpr = devicePixelRatio;
+  const dx = clientX * dpr - lastDraw.ax;
+  const dy = clientY * dpr - lastDraw.ay;
+  const fx = (dx / lastDraw.K) * lastDraw.heading + lastDraw.pivot.x;
+  const fy = dy / lastDraw.K + lastDraw.pivot.y;
+  const ix = Math.floor(fx), iy = Math.floor(fy);
+  if (testMask(lastDraw.bodyMask, ix, iy, CFG.GRAB.hitPad)) return true;
+  if (lastDraw.rotating && testMask(lastDraw.blurMask, ix, iy, 1)) return true;
+  return false;
+}
+
+function setHover(next) {
+  next = !!next && !paused;
+  if (next === hovered) return;
+  hovered = next;
+  if (api) api.setInteractive(next || grab.held);
+  document.body.style.cursor = grab.held ? "grabbing" : next ? "grab" : "default";
+  log({ event: next ? "hover-enter" : "hover-leave", cx: Math.round(pointer.clientX), cy: Math.round(pointer.clientY) });
+}
+
+// ----------------------------------------------------------- pointer + spring
+
+function pointerWorld(clientX, clientY) {
+  const dpr = devicePixelRatio;
+  return {
+    x: (clientX * dpr) / view.pxPerM,
+    y: (canvas.height - clientY * dpr) / view.pxPerM,
+  };
+}
+
+function startGrab(clientX, clientY) {
+  const w = pointerWorld(clientX, clientY);
+  grab.held = true;
+  grab.pos.x = cur.x;
+  grab.pos.y = cur.y;
+  grab.vel.x = 0;
+  grab.vel.y = 0;
+  grab.theta = cur.theta;
+  // Carry the point that was clicked (no jump on mousedown).
+  grab.offX = w.x - cur.x;
+  grab.offY = w.y - cur.y;
+  // Keep the rotor powered while it is being carried.
+  sim.state.omega = CFG.OMEGA_HOVER;
+  sim.state.omegaCmd = CFG.OMEGA_HOVER;
+  sim.state.governor = true;
+  sim.state.u = 1;
+  sim.state.uCmd = 1;
+  sim.state.thrust = CFG.MASS * CFG.GRAVITY;
+  prev = { ...cur };
+  if (api) api.setInteractive(true);
+  document.body.style.cursor = "grabbing";
+  log({
+    event: "grab-start",
+    x: +grab.pos.x.toFixed(2),
+    y: +grab.pos.y.toFixed(2),
+    ox: +grab.offX.toFixed(2),
+    oy: +grab.offY.toFixed(2),
+  });
+}
+
+function stepGrab(dt) {
+  const b = view.bounds, G = CFG.GRAB;
+  const w = pointerWorld(pointer.clientX, pointer.clientY);
+  const tx = clamp(w.x - grab.offX, b.minX, b.maxX);
+  const ty = clamp(w.y - grab.offY, b.minY, b.maxY);
+  const ax = G.stiffness * (tx - grab.pos.x) - G.damping * grab.vel.x;
+  const ay = G.stiffness * (ty - grab.pos.y) - G.damping * grab.vel.y;
+  grab.vel.x += ax * dt;
+  grab.vel.y += ay * dt;
+  grab.pos.x += grab.vel.x * dt;
+  grab.pos.y += grab.vel.y * dt;
+
+  if (grab.pos.x < b.minX) { grab.pos.x = b.minX; if (grab.vel.x < 0) grab.vel.x = 0; }
+  if (grab.pos.x > b.maxX) { grab.pos.x = b.maxX; if (grab.vel.x > 0) grab.vel.x = 0; }
+  if (grab.pos.y > b.maxY) { grab.pos.y = b.maxY; if (grab.vel.y > 0) grab.vel.y = 0; }
+  if (grab.pos.y < b.minY) {
+    grab.pos.y = b.minY;
+    if (grab.vel.y < 0) grab.vel.y = 0;
+    grab.vel.x *= Math.exp(-dt * G.groundFriction);
+  }
+
+  // Tilt follows the spring's horizontal acceleration like the autopilot's
+  // thrust-vector demand, with the same attitude lag.
+  const tiltTarget = clamp(
+    Math.atan2(-ax, CFG.GRAVITY + Math.max(ay, 0)),
+    -CFG.MAX_TILT,
+    CFG.MAX_TILT
+  );
+  grab.theta += (tiltTarget - grab.theta) * (1 - Math.exp(-dt / CFG.TAU_TILT));
+
+  cur.x = grab.pos.x;
+  cur.y = grab.pos.y;
+  cur.theta = grab.theta;
+  cur.omega = CFG.OMEGA_HOVER;
+}
+
+function endGrab() {
+  if (!grab.held) return;
+  grab.held = false;
+  const s = sim.state, b = view.bounds, G = CFG.GRAB;
+  const x = clamp(grab.pos.x, b.minX, b.maxX);
+  const y = clamp(grab.pos.y, b.minY, b.maxY);
+  const vx = clamp(grab.vel.x * G.releaseVelScale, -G.maxReleaseVx, G.maxReleaseVx);
+  const vy = clamp(grab.vel.y * G.releaseVelScale, -G.maxReleaseVy, G.maxReleaseVy);
+
+  s.x = x;
+  s.y = y;
+  s.vx = vx;
+  s.vy = vy;
+  s.theta = clamp(grab.theta, -CFG.MAX_TILT, CFG.MAX_TILT);
+  s.thetaCmd = s.theta;
+  s.omega = CFG.OMEGA_HOVER;
+  s.omegaCmd = CFG.OMEGA_HOVER;
+  s.governor = true;
+  s.u = 1;
+  s.uCmd = 1;
+  s.thrust = CFG.MASS * CFG.GRAVITY;
+  s.grounded = y <= b.minY + 1e-9 && vy <= 0.01;
+  s.auto = false;
+
+  behaviour.resumeFromGrab();
+  cur = { x: s.x, y: s.y, theta: s.theta, omega: s.omega };
+  prev = { ...cur };
+  acc = 0;
+  log({
+    event: "grab-end",
+    mode: behaviour.state.mode,
+    x: +x.toFixed(2),
+    y: +y.toFixed(2),
+    vx: +vx.toFixed(2),
+    vy: +vy.toFixed(2),
+  });
+
+  const stillOver = !paused && hitTest(pointer.clientX, pointer.clientY);
+  hovered = false;
+  if (stillOver) {
+    hovered = true;
+    if (api) api.setInteractive(true);
+    document.body.style.cursor = "grab";
+    log({ event: "hover-enter" });
+  } else {
+    if (api) api.setInteractive(false);
+    document.body.style.cursor = "default";
+    log({ event: "hover-leave" });
+  }
+}
+
+function onMouseMove(e) {
+  pointer.clientX = e.clientX;
+  pointer.clientY = e.clientY;
+  pointer.inside = true;
+  if (paused || pilot.on) {
+    setHover(false);
+    return;
+  }
+  if (grab.held) {
+    setHover(true);
+    return;
+  }
+  setHover(hitTest(e.clientX, e.clientY));
+}
+
+function onMouseDown(e) {
+  if (e.button !== 0 || paused || grab.held || pilot.on) return;
+  pointer.clientX = e.clientX;
+  pointer.clientY = e.clientY;
+  if (!hitTest(e.clientX, e.clientY)) {
+    setHover(false);
+    return;
+  }
+  startGrab(e.clientX, e.clientY);
+  e.preventDefault();
+}
+
+function onMouseUp(e) {
+  if (e.button === 0 && grab.held) {
+    endGrab();
+    e.preventDefault();
+  }
+}
+
+function onMouseLeave() {
+  pointer.inside = false;
+  if (!grab.held) setHover(false);
+}
+
+function onPause(next) {
+  next = !!next;
+  if (next === paused) return;
+  paused = next;
+  if (paused) {
+    if (grab.held) endGrab();
+    if (pilot.on) finishPilot();
+    setHover(false);
+    acc = 0;
+    prev = { ...cur };
+    log({ event: "paused" });
+  } else {
+    last = performance.now();
+    acc = 0;
+    log({ event: "resumed" });
+  }
+}
+
+// -------------------------------------------------------------- pilot (keys)
+
+// Tray "Pilot with arrow keys": main makes the overlay focusable and focused,
+// then sends heli:pilot true. Left/right bank, up/down collective; the sim
+// itself flies the manual control law (sim.pilot) with the governor on, so
+// a parked helicopter spools up and lifts into a hover before the first key.
+function enterPilot() {
+  if (pilot.on) return;
+  if (grab.held) endGrab();
+  pilot.on = true;
+  pilot.left = pilot.right = pilot.up = pilot.down = false;
+  pilot.armAt = performance.now() + PILOT_ARM_MS;
+  // If focus never arrives (e.g. the tray menu kept it), hand back instead of
+  // sitting in pilot mode where no key can reach us.
+  setTimeout(() => {
+    if (pilot.on && !document.hasFocus()) requestExitPilot("no-focus");
+  }, PILOT_ARM_MS + 150);
+  setHover(false);
+  document.body.style.cursor = "default";
+  sim.state.auto = false;
+  sim.setGovernor(true);
+  prev = { ...cur };
+  acc = 0;
+  log({ event: "pilot-start", mode: behaviour.state.mode, x: +cur.x.toFixed(2), y: +cur.y.toFixed(2) });
+}
+
+// Hand control back to the autonomous state machine from wherever the craft
+// is now: airborne -> stabilise via takeoff then keep cruising, on/near the
+// pad and slow -> settle and run the normal landing then spindown.
+function finishPilot() {
+  if (!pilot.on) return;
+  pilot.on = false;
+  pilot.left = pilot.right = pilot.up = pilot.down = false;
+  const s = sim.state;
+  s.auto = false;
+  behaviour.resumeFromGrab();
+  cur = { x: s.x, y: s.y, theta: s.theta, omega: s.omega };
+  prev = { ...cur };
+  acc = 0;
+  log({
+    event: "pilot-end",
+    mode: behaviour.state.mode,
+    x: +s.x.toFixed(2),
+    y: +s.y.toFixed(2),
+    vx: +s.vx.toFixed(2),
+    vy: +s.vy.toFixed(2),
+  });
+}
+
+function requestExitPilot(reason) {
+  if (!pilot.on) return;
+  log({ event: "pilot-exit-request", reason });
+  // Hand back locally first (idempotent), then ask main to release focus and
+  // untick the tray item; main's reply heli:pilot false finds pilot already off.
+  finishPilot();
+  if (api) api.exitPilot();
+}
+
+function onPilot(next) {
+  if (next) enterPilot();
+  else finishPilot();
+}
+
+function onKeyDown(e) {
+  if (!pilot.on) return;
+  if (e.code === "Escape") {
+    e.preventDefault();
+    requestExitPilot("escape");
+    return;
+  }
+  const k = PILOT_KEYS[e.code];
+  if (!k) return;
+  e.preventDefault();
+  if (e.repeat) return;
+  pilot[k] = true;
+  log({ event: "pilot-key", key: k, down: true, code: e.code, at: Math.round(performance.now()) });
+}
+
+function onKeyUp(e) {
+  if (!pilot.on) return;
+  const k = PILOT_KEYS[e.code];
+  if (!k) return;
+  e.preventDefault();
+  if (!pilot[k]) return;
+  pilot[k] = false;
+  log({ event: "pilot-key", key: k, down: false, code: e.code, at: Math.round(performance.now()) });
+}
+
+function pilotInput() {
+  return {
+    tilt: (pilot.right ? 1 : 0) - (pilot.left ? 1 : 0),
+    climb: (pilot.up ? 1 : 0) - (pilot.down ? 1 : 0),
+  };
+}
+
+// ---------------------------------------------------------------- frame loop
+
 function frame(now) {
   const dt = Math.min(0.1, (now - last) / 1000);
   last = now;
-  acc += dt;
-  let steps = 0;
-  while (acc >= CFG.DT && steps < 24) {
-    prev.x = sim.state.x;
-    prev.y = sim.state.y;
-    prev.theta = sim.state.theta;
-    prev.omega = sim.state.omega;
-    behaviour.update(CFG.DT);
-    sim.step(CFG.DT);
-    acc -= CFG.DT;
-    steps++;
+
+  if (!paused) {
+    acc += dt;
+    let steps = 0;
+    while (acc >= CFG.DT && steps < 24) {
+      prev = { ...cur };
+      if (grab.held) {
+        stepGrab(CFG.DT);
+      } else {
+        if (pilot.on) {
+          const inp = pilotInput();
+          sim.pilot(inp.tilt, inp.climb);
+        } else {
+          behaviour.update(CFG.DT);
+        }
+        sim.step(CFG.DT);
+        const s = sim.state;
+        cur.x = s.x;
+        cur.y = s.y;
+        cur.theta = s.theta;
+        cur.omega = s.omega;
+      }
+      acc -= CFG.DT;
+      steps++;
+    }
+    if (steps === 24) acc = 0;
+
+    if (!grab.held) {
+      if (sim.state.vx > HEADING_VX) heading = 1;
+      else if (sim.state.vx < -HEADING_VX) heading = -1;
+    }
+
+    const alpha = acc / CFG.DT;
+    const ix = prev.x + (cur.x - prev.x) * alpha;
+    const iy = prev.y + (cur.y - prev.y) * alpha;
+    const itheta = prev.theta + (cur.theta - prev.theta) * alpha;
+    const iomega = prev.omega + (cur.omega - prev.omega) * alpha;
+
+    // Visual rotor phase integrates rotor speed (two-blade disc repeats every
+    // pi, so slow frames are picked from |cos(phase)|).
+    rotorPhase = (rotorPhase + iomega * dt) % (Math.PI * 2);
+
+    draw(ix, iy, itheta, iomega);
+
+    // If the helicopter moves out from under a stationary hover cursor, drop
+    // interactivity again so clicks pass through.
+    if (!grab.held && hovered && pointer.inside) {
+      if (!hitTest(pointer.clientX, pointer.clientY)) setHover(false);
+    }
+  } else {
+    acc = 0;
+    draw(cur.x, cur.y, cur.theta, cur.omega);
   }
-  if (steps === 24) acc = 0;
-
-  // Heading follows sustained horizontal motion; the sprite art faces right.
-  if (sim.state.vx > HEADING_VX) heading = 1;
-  else if (sim.state.vx < -HEADING_VX) heading = -1;
-
-  const alpha = acc / CFG.DT;
-  const ix = prev.x + (sim.state.x - prev.x) * alpha;
-  const iy = prev.y + (sim.state.y - prev.y) * alpha;
-  const itheta = prev.theta + (sim.state.theta - prev.theta) * alpha;
-  const iomega = prev.omega + (sim.state.omega - prev.omega) * alpha;
-
-  // Visual rotor phase integrates rotor speed (two-blade disc repeats every pi,
-  // so the slow frames are picked from |cos(phase)|).
-  rotorPhase = (rotorPhase + iomega * dt) % (Math.PI * 2);
-
-  draw(ix, iy, itheta, iomega);
 
   if (now - telemetryAt > 1000) {
     telemetryAt = now;
@@ -193,15 +607,17 @@ function frame(now) {
     const bs = behaviour.state;
     log({
       t: +s.t.toFixed(1),
-      mode: bs.mode,
-      x: +s.x.toFixed(2),
-      y: +s.y.toFixed(2),
-      vx: +s.vx.toFixed(2),
-      vy: +s.vy.toFixed(2),
-      tiltDeg: +((s.theta * 180) / Math.PI).toFixed(1),
-      omega: +s.omega.toFixed(1),
+      mode: pilot.on ? "pilot" : grab.held ? "grab" : bs.mode,
+      paused,
+      pilot: pilot.on ? pilotInput() : undefined,
+      x: +cur.x.toFixed(2),
+      y: +cur.y.toFixed(2),
+      vx: +(grab.held ? grab.vel.x : s.vx).toFixed(2),
+      vy: +(grab.held ? grab.vel.y : s.vy).toFixed(2),
+      tiltDeg: +((cur.theta * 180) / Math.PI).toFixed(1),
+      omega: +cur.omega.toFixed(1),
       u: +s.u.toFixed(2),
-      grounded: s.grounded,
+      grounded: grab.held ? false : s.grounded,
       heading,
       leg: bs.leg,
       target: [+bs.targetX.toFixed(2), +bs.targetY.toFixed(2)],
@@ -209,6 +625,8 @@ function frame(now) {
   }
   requestAnimationFrame(frame);
 }
+
+// ---------------------------------------------------------------- rendering
 
 function tiltFrameDeg(thetaRad) {
   const max = view.tilt.max;
@@ -218,7 +636,7 @@ function tiltFrameDeg(thetaRad) {
   return clamp(Math.round(deg / step) * step, -max, max);
 }
 
-function rotorSlowIndex(omega) {
+function rotorSlowIndex() {
   // |cos| of the blade azimuth picks the foreshortened frames 1, .87, .5, 0.
   const c = Math.abs(Math.cos(rotorPhase));
   if (c > 0.93) return 0;
@@ -278,7 +696,7 @@ function draw(ix, iy, itheta, iomega) {
     if (slowAlpha > 0.01) {
       ctx.save();
       ctx.globalAlpha = slowAlpha;
-      ctx.drawImage(r.slow[rotorSlowIndex(iomega)], rdx, rdy, r.w, r.h);
+      ctx.drawImage(r.slow[rotorSlowIndex()], rdx, rdy, r.w, r.h);
       ctx.restore();
     }
     if (blurMix > 0.01 && blurFrame) {
@@ -290,7 +708,38 @@ function draw(ix, iy, itheta, iomega) {
     }
   }
   ctx.restore();
+
+  lastDraw = {
+    ax,
+    ay,
+    K,
+    heading,
+    pivot: t.pivot,
+    deg,
+    rotating,
+    bodyMask: t.masks.get(String(deg)),
+    blurMask: view.blurTilt.masks.get(String(deg)),
+  };
 }
 
 window.addEventListener("resize", layout);
+window.addEventListener("mousemove", onMouseMove);
+window.addEventListener("mousedown", onMouseDown);
+window.addEventListener("mouseup", onMouseUp);
+window.addEventListener("keydown", onKeyDown);
+window.addEventListener("keyup", onKeyUp);
+window.addEventListener("contextmenu", (e) => e.preventDefault());
+window.addEventListener("blur", () => {
+  if (grab.held) endGrab();
+  // Clicking another window (or anything that steals focus) hands the
+  // helicopter back to the autopilot, once the tray menu has finished closing.
+  if (pilot.on && performance.now() >= pilot.armAt) requestExitPilot("blur");
+});
+document.addEventListener("mouseleave", onMouseLeave);
+document.documentElement.addEventListener("mouseleave", onMouseLeave);
+window.addEventListener("mouseout", (e) => {
+  if (!e.relatedTarget) onMouseLeave();
+});
+if (api) api.onPause(onPause);
+if (api && api.onPilot) api.onPilot(onPilot);
 init().catch((err) => log("init failed: " + (err && err.message ? err.message : String(err))));

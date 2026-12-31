@@ -256,7 +256,26 @@
       if (sim.state.auto) sim.setTarget(st.targetX, st.targetY);
     }
 
-    return { state: st, update, enter, onBoundsChanged, MODES };
+    // Called when manual control ends (a drag-grab is released at the synced
+    // release point, or arrow-key pilot mode is exited). Near the pad with
+    // little speed it settles and runs the normal landing; anywhere else it
+    // stabilises to a mid-altitude hover above the current point through the
+    // takeoff state, then keeps flying.
+    function resumeFromGrab() {
+      const s = sim.state;
+      const b = sim.bounds;
+      if (s.y <= b.minY + 0.45 && Math.hypot(s.vx, s.vy) < 2.0) {
+        enter("landing");
+        st.targetX = clamp(s.x, b.minX + 0.4, Math.max(b.minX + 0.4, b.maxX - 0.4));
+        st.targetY = b.minY - B.touchdownPress;
+        st.timer = 0;
+        sim.setTarget(st.targetX, st.targetY);
+      } else {
+        enter("takeoff");
+      }
+    }
+
+    return { state: st, update, enter, onBoundsChanged, resumeFromGrab, MODES };
   }
 
   return { createBehaviour, mulberry32, MODES };

@@ -69,6 +69,33 @@
       omegaStop: 0.8, // rad/s, rotor considered stopped
     },
 
+    // Drag-grab spring-damper (renderer, world metres/seconds): the grabbed
+    // sprite chases the pointer-held offset; on release the sim resumes with
+    // releaseVelScale of the hand velocity (clamped).
+    GRAB: {
+      stiffness: 110, // 1/s^2
+      damping: 15, // 1/s (damping ratio ~0.72)
+      groundFriction: 8, // 1/s horizontal damping on the skid line
+      releaseVelScale: 0.55,
+      maxReleaseVx: 6, // m/s
+      maxReleaseVy: 4, // m/s
+      hitPad: 2, // sprite pixels of hit-test tolerance around the body
+    },
+
+    // Arrow-key piloting (sim.pilot(tilt, climb), normalised -1..1): governor
+    // on, manual cyclic and collective. Left/right commands a fraction of
+    // MAX_TILT. Up/down picks a target vertical speed (0 at neutral) and the
+    // collective tracks it with velocity damping, so releasing the keys holds
+    // altitude (a bank-compensated hover trim) instead of drifting; with the
+    // rotor spooling up the collective saturates until the rotor can carry it.
+    PILOT: {
+      tiltScale: 0.7, // fraction of MAX_TILT at full left/right
+      maxClimb: 2.0, // m/s vertical speed target at full up
+      maxSink: 1.8, // m/s vertical speed target at full down
+      kdVel: 3.0, // 1/s, vertical velocity damping (altitude hold at neutral)
+      maxAccel: 5.0, // m/s^2 vertical acceleration clamp
+    },
+
     // Optional gust field (off by default; deterministic, no RNG)
     WIND: { enabled: false, amp: 0.6, wx: 0.9, wy: 0.7, px: 9, py: 13 },
   };

@@ -20,10 +20,11 @@ this sheet and must be produced through the Codixel pipeline in
 | Rotor overlay frame | 44 x 10, pivot (22, 5); hub centre in body = (29, 3) |
 | Blur tilt-ladder frame | 100 x 64, same pivot as the body tilt ladder |
 | Shadow sprite | 48 x 12 dithered ellipse |
+| Tray icon | 16 x 16 (14 x 14 mini design + 1 px outline), plus `tray-icon@2x.png` 32 x 32 |
 | Screen scale | integer K = 3 (logical desktop pixels per sprite pixel) |
 | Device-pixel scaling | renderer multiplies K by `devicePixelRatio` |
 | Anchor (sprite origin in render) | rotor mast base (hub), measured from the canvas top-left |
-| Collision / hit box | body rectangle excluding blades (generous for grabbing) |
+| Hit test | per-frame alpha bitmask (opaque pixels of the current tilt frame + 2 px tolerance; blur disc + 1 px when turning) |
 
 ## Camera and light
 
@@ -57,6 +58,10 @@ this sheet and must be produced through the Codixel pipeline in
   shown.
 - Ground shadow: 48 x 12 dithered ellipse on the work-area bottom, fading
   from alpha 0.92 on the pad to 0.50 at 3.2 m altitude.
+- Tray icon: a 14 x 14 mini helicopter (rotor bar, hub, mast, cowl, cabin
+  with two glass pixels, boom, orange stripe, struts, skid) shaded from the
+  same `BODY` / `GLASS` / `ACCENT` / `DARK` ramps and outlined with `OUTLINE`
+  through Codixel; saved at 16 x 16 and 2x (32 x 32).
 - Planned (not built yet): tail-rotor frames, skid compression on touchdown,
   dust ring / exhaust smoke effects.
 

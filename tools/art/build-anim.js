@@ -1,6 +1,6 @@
 "use strict";
 
-// Codixel art pipeline — Increment 5: animation layers.
+// Codixel art pipeline — Increment 5/6: animation layers and tray icon.
 //
 // Builds on the base sprite from build-sprites.js:
 //  - heli-body.png            body + mast without main-rotor blades
@@ -10,8 +10,10 @@
 //  - rotor-{rest,0..3}.png    main-rotor slow frames (2-blade foreshortening
 //                             cos(phi): 1, .87, .5, 0) + rest frame w/ droop
 //  - rotor-blur.png           dithered translucent disc for high RPM
+//  - rotor-blur-tilt-{...}.png blur disc baked through the same tilt rig
 //  - shadow.png               dithered ground shadow
-// and extends assets/generated/manifest.json with rotor, tilt and shadow data.
+//  - tray-icon.png / @2x.png  16x16 / 32x32 mini helicopter for the tray
+// and extends assets/generated/manifest.json with all of the above.
 // Run: node tools/art/build-anim.js
 
 const fs = require("node:fs");
@@ -23,7 +25,7 @@ const ROOT = path.resolve(__dirname, "..", "..");
 const OUT = path.join(ROOT, "assets", "generated");
 const TMP = path.join(__dirname, "out");
 
-const DARK = S.DARK;
+const { BODY, GLASS, ACCENT, DARK, OUTLINE } = S;
 const TILT_STEP = 5;
 const TILT_MAX = 30;
 const TILT_W = 100, TILT_H = 64, TILT_OFF_X = 20, TILT_OFF_Y = 16;
@@ -128,6 +130,56 @@ function rotorBlurFrame() {
   return b;
 }
 
+// Tray icon: 14x14 hand-authored mini helicopter (nose right), outlined to
+// 16x16 and saved with a 2x @2x representation. All colours come from the
+// same Codixel ramps as the main sprite.
+const ICON_ROWS = [
+  /*  0 */ [],
+  /*  1 rotor  */ [[3, 12, "d"]],
+  /*  2 hub    */ [[7, 8, "d"]],
+  /*  3 mast   */ [[7, 8, "d"], [1, 2, "o"]],
+  /*  4 cowl   */ [[6, 10, "b"], [1, 2, "o"]],
+  /*  5 cabin  */ [[6, 12, "b"], [9, 11, "w"], [1, 2, "b"]],
+  /*  6 cabin  */ [[5, 13, "b"], [9, 12, "w"]],
+  /*  7 boom   */ [[2, 5, "b"], [4, 13, "b"], [10, 12, "w"]],
+  /*  8 boom   */ [[2, 5, "b"], [4, 13, "b"]],
+  /*  9 stripe */ [[2, 13, "o"]],
+  /* 10 belly  */ [[5, 12, "b"]],
+  /* 11 struts */ [[6, 6, "d"], [11, 11, "d"]],
+  /* 12 skid   */ [[5, 12, "d"]],
+  /* 13        */ [],
+];
+
+function buildTrayIcon() {
+  const W = 14, H = 14;
+  const mat = new Uint8Array(W * H); // 0 none 1 body 2 glass 3 accent 4 dark
+  for (let y = 0; y < H; y++)
+    for (const [x0, x1, ch] of ICON_ROWS[y]) {
+      const m = ch === "b" ? 1 : ch === "w" ? 2 : ch === "o" ? 3 : 4;
+      for (let x = x0; x <= x1 && x < W; x++) mat[y * W + x] = m;
+    }
+  const top = new Int16Array(W).fill(-1), bot = new Int16Array(W).fill(-1);
+  for (let x = 0; x < W; x++)
+    for (let y = 0; y < H; y++) {
+      if (!mat[y * W + x]) continue;
+      if (top[x] < 0) top[x] = y;
+      bot[x] = y;
+    }
+  const src = new P.Buf(W, H);
+  for (let y = 0; y < H; y++)
+    for (let x = 0; x < W; x++) {
+      const i = y * W + x, m = mat[i];
+      if (!m) continue;
+      const isTop = y === top[x], isBot = y === bot[x];
+      if (m === 1) src.px[i] = BODY[isTop ? 4 : isBot ? 1 : 3];
+      else if (m === 2) src.px[i] = GLASS[isTop ? 3 : 2];
+      else if (m === 3) src.px[i] = ACCENT[isTop ? 2 : 1];
+      else src.px[i] = DARK[isTop ? 2 : 1];
+    }
+  const icon = P.outline(src, OUTLINE); // 16x16
+  return { icon, hi: icon.scaled(2) };
+}
+
 function shadowFrame() {
   const b = new P.Buf(SHADOW_W, SHADOW_H);
   const cx = SHADOW_W / 2, cy = SHADOW_H / 2;
@@ -166,6 +218,9 @@ function writeAll() {
   const blurTiltFrames = buildBlurLadder(blur);
   const shadow = shadowFrame();
   P.save(shadow, path.join(OUT, "shadow.png"));
+  const tray = buildTrayIcon();
+  P.save(tray.icon, path.join(OUT, "tray-icon.png"));
+  P.save(tray.hi, path.join(OUT, "tray-icon@2x.png"));
 
   const manifestPath = path.join(OUT, "manifest.json");
   const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
@@ -203,12 +258,19 @@ function writeAll() {
     frames: blurTiltFrames,
   };
   manifest.sprites.shadow = { file: "shadow.png", w: SHADOW_W, h: SHADOW_H };
+  manifest.sprites.tray_icon = {
+    file: "tray-icon.png",
+    w: tray.icon.w,
+    h: tray.icon.h,
+    at2x: "tray-icon@2x.png",
+    colors: P.colorCount(tray.icon).length,
+  };
   fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + "\n");
 
-  return { body, base: base.sprite, tiltFrames, blurTiltFrames, rest, slow: slow.length, blur, shadow };
+  return { body, base: base.sprite, tiltFrames, blurTiltFrames, rest, slow: slow.length, blur, shadow, tray };
 }
 
-module.exports = { tiltName, tiltSuffix, rotorFrame, rotorBlurFrame, shadowFrame, buildBlurLadder, TILT_PIVOT, ROTOR_PIVOT };
+module.exports = { tiltName, tiltSuffix, rotorFrame, rotorBlurFrame, shadowFrame, buildTrayIcon, buildBlurLadder, TILT_PIVOT, ROTOR_PIVOT };
 
 if (require.main === module) {
   const r = writeAll();
@@ -223,5 +285,7 @@ if (require.main === module) {
     rot.push({ buf: P.load(path.join(OUT, f)), label: f.replace("rotor-", "").replace(".png", ""), scale: 5 });
   }
   P.save(P.sheet(rot, { cols: 3, gap: 6, bg: [26, 28, 36], check: [48, 52, 64], labelScale: 1 }), path.join(TMP, "_rotor-sheet.png"));
-  console.log("wrote body", r.body.w + "x" + r.body.h, "tilts", Object.keys(r.tiltFrames).length, "rotor frames", r.slow + 2, "shadow", r.shadow.w + "x" + r.shadow.h);
+  P.save(r.tray.icon.scaled(8), path.join(TMP, "_tray-icon-8x.png"));
+  P.save(r.tray.hi.scaled(4), path.join(TMP, "_tray-icon-2x-4x.png"));
+  console.log("wrote body", r.body.w + "x" + r.body.h, "tilts", Object.keys(r.tiltFrames).length, "rotor frames", r.slow + 2, "shadow", r.shadow.w + "x" + r.shadow.h, "tray icon", r.tray.icon.w + "x" + r.tray.icon.h);
 }

@@ -110,6 +110,13 @@
       "file": "shadow.png",
       "w": 48,
       "h": 12
+    },
+    "tray_icon": {
+      "file": "tray-icon.png",
+      "w": 16,
+      "h": 16,
+      "at2x": "tray-icon@2x.png",
+      "colors": 9
     }
   }
 }

@@ -81,6 +81,27 @@
         state.uCmd = clamp(uCmd, 0, c.COLLECTIVE_MAX);
         state.thetaCmd = clamp(thetaCmd, -c.MAX_TILT, c.MAX_TILT);
       },
+      // Manual piloting for one tick: tilt > 0 banks right (nose down), climb > 0
+      // climbs; both normalised to -1..1. Governor on, auto off. Climb selects a
+      // target vertical speed (0 when released) tracked with velocity damping;
+      // the collective is the bank-compensated thrust demand for that vertical
+      // acceleration divided by the thrust available at the current rotor speed,
+      // so neutral holds altitude at any bank and a parked craft lifts off as
+      // the spooling rotor becomes able to carry it, settling into a hover.
+      pilot(tilt, climb) {
+        const P = c.PILOT;
+        const k = clamp(climb, -1, 1);
+        const th = -clamp(tilt, -1, 1) * c.MAX_TILT * P.tiltScale;
+        const vyTarget = k >= 0 ? k * P.maxClimb : k * P.maxSink;
+        const ay = clamp(P.kdVel * (vyTarget - state.vy), -P.maxAccel, P.maxAccel);
+        const thrustReq = (c.MASS * (c.GRAVITY + ay)) / Math.cos(th);
+        const rotorT = kT * state.omega * state.omega;
+        state.auto = false;
+        state.governor = true;
+        state.omegaCmd = c.OMEGA_HOVER;
+        state.thetaCmd = th;
+        state.uCmd = clamp(thrustReq / Math.max(rotorT, 1e-6), 0, c.COLLECTIVE_MAX);
+      },
       step(dt = c.DT) {
         step(dt);
         return state;
