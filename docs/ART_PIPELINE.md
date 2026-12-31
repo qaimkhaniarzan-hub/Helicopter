@@ -25,7 +25,11 @@ under `assets/generated/` with a `manifest.json`.
 ## Scripts
 
 - `tools/art/build-sprites.js` (`npm run art`) — builds `assets/generated/heli-base.png`
-  (static base sprite) and `assets/generated/manifest.json` from the public-domain
-  AS355 silhouette reference. 58x38, 14 colours, anchor (38, 7), hitbox (4, 1, 49, 34).
+  (static base sprite) and `assets/generated/manifest.json`. The design is a
+  hand-authored scanline-span grid (56x26, nose right) in `ROWS` at the top of
+  the script; Codixel passes add hue-shifted ramps, banded shading, rim light,
+  outline and silhouette cleanup. Result: 58x28, 14 colours, anchor (29, 4) =
+  rotor mast base, hitbox = opaque bounds (2, 0, 53, 28). `--grid` dumps the
+  material map as ASCII.
 - `tools/art/checks.js` (`npm run art:check`) — validates the manifest and sprite
   (size, colour count, dominant colour share, `P.edgeCheck`, anchor/hitbox bounds).

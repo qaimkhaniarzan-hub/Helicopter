@@ -1,275 +1,164 @@
 "use strict";
 
-// Codixel art pipeline — Increment 3: static helicopter base sprite.
+// Codixel art pipeline — Increment 3 (rev 2): static helicopter base sprite.
 //
-// Reference: public-domain silhouette of an Aerospatiale AS355 Ecureuil 2
-// (tools/art/refs/as355-silhouette.svg — Eric Gaba / user:Sting, public domain).
-// Pipeline: flatten SVG -> rasterise -> coverage mask 54x34 (nose right) ->
-// per-pixel material pass -> Codixel hue-shifted ramps, dither strips,
-// outline and rim light -> 56x36 sprite. Run: node tools/art/build-sprites.js
+// Hand-authored pixel design (Codixel: small characters from scratch read
+// better than a squashed photo). ROWS lists, per scanline, inclusive x spans
+// with a material letter; later spans on a row overwrite earlier ones. The
+// script then applies Codixel passes: hue-shifted ramps, banded shading,
+// rim light, outline and a silhouette cleanup so P.edgeCheck is clean.
+// Run: node tools/art/build-sprites.js (add --grid for an ASCII dump).
 
 const fs = require("node:fs");
 const path = require("node:path");
 const P = require("../../third_party/codixel/core/pixel.js");
 
 const ROOT = path.resolve(__dirname, "..", "..");
-const REF = path.join(__dirname, "refs", "as355-silhouette.svg");
 const OUT = path.join(ROOT, "assets", "generated");
 const TMP = path.join(__dirname, "out");
 
-const WORLD_W = 56, WORLD_H = 36;
-const INNER_W = 54, INNER_H = 34;
+const W = 56, H = 26;
 
-// ------------------------------------------------------------------ SVG parsing
+// Materials: b body, w glass, o accent, s dark gear, r rotor, h hub, e detail.
+// Rows 0..25, inclusive x spans [x0, x1, ch]. Nose points right.
+const ROWS = [
+  /*  0 rotor blade   */ [[15, 43, "r"]],
+  /*  1 hub + droop   */ [[13, 15, "r"], [27, 30, "h"], [43, 45, "r"]],
+  /*  2 mast          */ [[28, 29, "h"]],
+  /*  3 mast + fin    */ [[28, 29, "h"], [6, 7, "o"]],
+  /*  4 cowl + fin    */ [[27, 33, "b"], [5, 7, "o"]],
+  /*  5               */ [[25, 35, "b"], [4, 7, "b"], [2, 3, "r"]],
+  /*  6               */ [[24, 37, "b"], [4, 7, "b"], [2, 3, "h"]],
+  /*  7               */ [[23, 39, "b"], [4, 7, "b"], [2, 3, "h"]],
+  /*  8 glass top     */ [[22, 41, "b"], [36, 40, "w"], [4, 7, "b"], [2, 3, "r"]],
+  /*  9               */ [[22, 44, "b"], [35, 43, "w"], [4, 7, "b"], [2, 3, "r"]],
+  /* 10               */ [[21, 46, "b"], [33, 45, "w"], [4, 7, "b"]],
+  /* 11               */ [[21, 48, "b"], [32, 46, "w"], [5, 7, "b"]],
+  /* 12 boom + glass  */ [[8, 21, "b"], [5, 7, "b"], [21, 50, "b"], [32, 47, "w"]],
+  /* 13               */ [[8, 21, "b"], [5, 7, "b"], [21, 51, "b"], [32, 47, "w"]],
+  /* 14               */ [[1, 5, "b"], [21, 52, "b"], [33, 46, "w"]],
+  /* 15               */ [[21, 52, "b"], [34, 44, "w"]],
+  /* 16               */ [[21, 52, "b"], [36, 41, "w"]],
+  /* 17 stripe        */ [[21, 51, "o"]],
+  /* 18 stripe        */ [[21, 50, "o"]],
+  /* 19 belly         */ [[22, 49, "b"]],
+  /* 20               */ [[23, 47, "b"], [29, 30, "s"], [39, 40, "s"]],
+  /* 21               */ [[25, 45, "b"], [29, 30, "s"], [39, 40, "s"]],
+  /* 22 belly         */ [[27, 43, "b"]],
+  /* 23 skid tips     */ [[29, 30, "s"], [39, 40, "s"], [24, 25, "s"], [47, 48, "s"]],
+  /* 24 skid          */ [[25, 47, "s"]],
+  /* 25 skid          */ [[27, 45, "s"]],
+];
 
-function svgPathsToPolygons(d, steps = 8) {
-  const tokens = d.match(/[MLCz]|-?\d*\.?\d+(?:e[-+]?\d+)?/gi) || [];
-  const polys = [];
-  let cur = null, i = 0, x = 0, y = 0, startX = 0, startY = 0, cmd = null;
-  const next = () => parseFloat(tokens[i++]);
-  while (i < tokens.length) {
-    if (/^[MLCz]$/i.test(tokens[i])) {
-      cmd = tokens[i++];
-      if (cmd === "z" || cmd === "Z") {
-        if (cur) cur.push([startX, startY]);
-        cur = null;
-        continue;
-      }
-    }
-    if (cmd === "M") {
-      x = next(); y = next(); startX = x; startY = y;
-      cur = [[x, y]]; polys.push(cur); cmd = "L";
-    } else if (cmd === "L") {
-      x = next(); y = next();
-      cur.push([x, y]);
-    } else if (cmd === "C") {
-      const x1 = next(), y1 = next(), x2 = next(), y2 = next(), x3 = next(), y3 = next();
-      const x0 = x, y0 = y;
-      for (let s = 1; s <= steps; s++) {
-        const t = s / steps, u = 1 - t;
-        cur.push([
-          u * u * u * x0 + 3 * u * u * t * x1 + 3 * u * t * t * x2 + t * t * t * x3,
-          u * u * u * y0 + 3 * u * u * t * y1 + 3 * u * t * t * y2 + t * t * t * y3,
-        ]);
-      }
-      x = x3; y = y3;
-    } else i++;
-  }
-  return polys;
-}
+// Door pillar splitting the glass into a rear window and a windscreen.
+const PILLAR = [[40, 9, 15]]; // [x, y0, y1] body pixels drawn over glass
 
-function rasterize(polys, pad, fill, scale) {
-  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-  for (const poly of polys)
-    for (const [px, py] of poly) {
-      minX = Math.min(minX, px); minY = Math.min(minY, py);
-      maxX = Math.max(maxX, px); maxY = Math.max(maxY, py);
-    }
-  const w = Math.ceil((maxX - minX) * scale) + pad * 2;
-  const h = Math.ceil((maxY - minY) * scale) + pad * 2;
-  const buf = new P.Buf(w, h);
-  for (const poly of polys) {
-    const pts = poly.map(([px, py]) => [(px - minX) * scale + pad, (py - minY) * scale + pad]);
-    let pMinY = Infinity, pMaxY = -Infinity;
-    for (const [, py] of pts) { pMinY = Math.min(pMinY, py); pMaxY = Math.max(pMaxY, py); }
-    for (let y = Math.max(0, Math.floor(pMinY)); y <= Math.min(h - 1, Math.ceil(pMaxY)); y++) {
-      const row = [];
-      const yc = y + 0.5;
-      for (let a = 0; a < pts.length - 1; a++) {
-        const [ax, ay] = pts[a], [bx, by] = pts[a + 1];
-        if ((ay <= yc && by > yc) || (by <= yc && ay > yc)) row.push(ax + ((yc - ay) * (bx - ax)) / (by - ay));
-      }
-      row.sort((p, q) => p - q);
-      for (let k = 0; k + 1 < row.length; k += 2) {
-        const xa = Math.max(0, Math.ceil(row[k] - 0.5));
-        const xb = Math.min(w - 1, Math.floor(row[k + 1] - 0.5));
-        for (let x = xa; x <= xb; x++) buf.px[y * w + x] = fill;
-      }
-    }
-  }
-  return buf;
-}
-
-function coverageMask(src, w, h, threshold) {
-  const dst = new P.Buf(w, h);
-  for (let y = 0; y < h; y++)
-    for (let x = 0; x < w; x++) {
-      let n = 0, tot = 0;
-      const x0 = Math.floor((x / w) * src.w), x1 = Math.max(x0 + 1, Math.floor(((x + 1) / w) * src.w));
-      const y0 = Math.floor((y / h) * src.h), y1 = Math.max(y0 + 1, Math.floor(((y + 1) / h) * src.h));
-      for (let yy = y0; yy < Math.min(y1, src.h); yy++)
-        for (let xx = x0; xx < Math.min(x1, src.w); xx++) {
-          tot++;
-          if (src.px[yy * src.w + xx] >>> 24) n++;
-        }
-      if (tot && n / tot >= threshold) dst.px[y * w + x] = 0xffffffff;
-    }
-  return dst;
-}
-
-function flipX(buf) {
-  const o = new P.Buf(buf.w, buf.h);
-  for (let y = 0; y < buf.h; y++)
-    for (let x = 0; x < buf.w; x++) o.px[y * buf.w + (buf.w - 1 - x)] = buf.px[y * buf.w + x];
-  return o;
-}
-
-function cleanMask(mask) {
-  // Removes 1px nubs and fills 1px holes until stable (Codixel silhouette rule).
-  const W = mask.w, H = mask.h;
-  const cur = new Uint8Array(W * H);
-  for (let i = 0; i < W * H; i++) cur[i] = mask.px[i] >>> 24 ? 1 : 0;
-  const g = (a, x, y) => (x < 0 || y < 0 || x >= W || y >= H ? 0 : a[y * W + x]);
-  for (let pass = 0; pass < 6; pass++) {
-    const next = cur.slice();
-    let changed = 0;
-    for (let y = 0; y < H; y++)
-      for (let x = 0; x < W; x++) {
-        const n = g(cur, x - 1, y) + g(cur, x + 1, y) + g(cur, x, y - 1) + g(cur, x, y + 1);
-        if (cur[y * W + x] && n <= 1) { next[y * W + x] = 0; changed++; }
-        else if (!cur[y * W + x] && n >= 3 && x > 0 && y > 0 && x < W - 1 && y < H - 1) { next[y * W + x] = 1; changed++; }
-      }
-    cur.set(next);
-    if (!changed) break;
-  }
-  const out = new P.Buf(W, H);
-  for (let i = 0; i < W * H; i++) if (cur[i]) out.px[i] = 0xffffffff;
-  return out;
-}
+// Glass highlight: diagonal glint on the windscreen.
+const GLINTS = [[45, 11], [44, 10], [46, 12]];
 
 // ------------------------------------------------------------------ palette
 
 // Codixel hue-shifted ramps (shadows drift cool, highlights warm).
-const BODY = P.hueRamp(5, { hue: 206, shift: 46, sat: 0.42, satDrop: 0.3, light: [0.28, 0.82] }); // steel blue
-const GLASS = P.hueRamp(4, { hue: 192, shift: 26, sat: 0.62, satDrop: 0.15, light: [0.16, 0.72] }); // cyan glass
-const ACCENT = P.hueRamp(3, { hue: 24, shift: 16, sat: 0.86, satDrop: 0.2, light: [0.38, 0.72] }); // orange
-const SKID = P.hueRamp(3, { hue: 222, shift: 16, sat: 0.16, satDrop: 0.08, light: [0.14, 0.42] }); // dark neutral
-const OUTLINE = [16, 18, 28];
+const BODY = P.hueRamp(5, { hue: 205, shift: 50, sat: 0.3, satDrop: 0.35, light: [0.5, 0.96] }); // warm white / steel
+const GLASS = P.hueRamp(4, { hue: 198, shift: 34, sat: 0.64, satDrop: 0.2, light: [0.14, 0.58] }); // deep cyan glass
+const ACCENT = P.hueRamp(4, { hue: 16, shift: 26, sat: 0.88, satDrop: 0.22, light: [0.4, 0.72] }); // rescue orange-red
+const DARK = P.hueRamp(3, { hue: 222, shift: 18, sat: 0.2, satDrop: 0.1, light: [0.2, 0.5] }); // rotor / skid slate
+const OUTLINE = [20, 21, 32];
+const GLINT = [236, 250, 255];
 
-// ------------------------------------------------------------------ build
+// ------------------------------------------------------------------ spans -> material map
 
-function buildMask() {
-  const svg = fs.readFileSync(REF, "utf8");
-  const dList = [...svg.matchAll(/\bd="([^"]*)"/g)].map((m) => m[1]);
-  const polys = dList.flatMap((d) => svgPathsToPolygons(d));
-  const raw = rasterize(polys, 4, 0xffffffff, 1.0);
-  const rb = P.bounds(raw);
-  const cropped = P.crop(raw, rb.x, rb.y, rb.w, rb.h);
-  const low = cleanMask(coverageMask(cropped, INNER_W, INNER_H, 0.3));
-  return flipX(low); // nose points right
-}
-
-// Material map on the 56x36 canvas (offset by 1 for the outline pass).
-function materialMap(canvasMask) {
-  const W = WORLD_W, H = WORLD_H;
-  const mat = new Uint8Array(W * H); // 0 none, 1 body, 2 glass, 3 accent, 4 skid
-  const at = (x, y) => x >= 0 && y >= 0 && x < W && y < H && canvasMask.px[y * W + x] >>> 24;
-  for (let y = 0; y < H; y++)
-    for (let x = 0; x < W; x++) {
-      if (!at(x, y)) continue;
-      let m = 1;
-      // skid gear: the two bottom bands plus the struts and the upturned nose tip above them
-      if (y >= 33) m = 4;
-      else if (y >= 29 && x >= 34 && x <= 42) m = 4;
-      else if (y >= 30 && x >= 44 && x <= 47) m = 4;
-      // cabin glass: cockpit windscreen, upper front
-      if (y >= 8 && y <= 13 && x >= 39 && x <= 50) m = 2;
-      // orange accent: stripe along the tail boom and along the lower flank
-      if (m === 1 && y >= 18 && y <= 19 && x >= 22 && x <= 45) m = 3;
-      if (m === 1 && y >= 15 && y <= 16 && x >= 4 && x <= 22) m = 3;
-      mat[y * W + x] = m;
+function parseGrid(rows = ROWS) {
+  const mat = new Uint8Array(W * H); // 0 none 1 body 2 glass 3 accent 4 dark
+  for (let y = 0; y < Math.min(H, rows.length); y++) {
+    for (const [x0, x1, ch] of rows[y]) {
+      const m = ch === "b" ? 1 : ch === "w" ? 2 : ch === "o" ? 3 : 4;
+      for (let x = x0; x <= x1 && x < W; x++) mat[y * W + x] = m;
     }
-  return { mat, at };
+  }
+  for (const [x, y0, y1] of PILLAR)
+    for (let y = y0; y <= y1; y++) mat[y * W + x] = 1;
+  return mat;
 }
+
+// ------------------------------------------------------------------ shading
 
 function buildSprite() {
-  const low = buildMask();
-  const inner = new P.Buf(WORLD_W, WORLD_H);
-  for (let y = 0; y < INNER_H; y++)
-    for (let x = 0; x < INNER_W; x++) {
-      if (low.px[y * INNER_W + x] >>> 24) inner.px[(y + 1) * WORLD_W + x + 1] = 0xffffffff;
-    }
-  const { mat, at } = materialMap(inner);
-  const W = WORLD_W, H = WORLD_H;
+  const mat = parseGrid(ROWS);
 
-  // column top/bottom for the body gradient
-  const colTop = new Int16Array(W).fill(-1), colBot = new Int16Array(W).fill(-1);
+  // Top and bottom body row per column, for top-lit banded shading.
+  const top = new Int16Array(W).fill(-1), bot = new Int16Array(W).fill(-1);
   for (let x = 0; x < W; x++)
     for (let y = 0; y < H; y++) {
-      if (!at(x, y)) continue;
-      if (colTop[x] < 0) colTop[x] = y;
-      colBot[x] = y;
+      if (mat[y * W + x] !== 1) continue;
+      if (top[x] < 0) top[x] = y;
+      bot[x] = y;
     }
 
   const out = new P.Buf(W, H);
   for (let y = 0; y < H; y++) {
     for (let x = 0; x < W; x++) {
-      const i = y * W + x;
-      const m = mat[i];
+      const i = y * W + x, m = mat[i];
       if (!m) continue;
-      let v = 0;
       if (m === 1) {
-        // top-lit vertical gradient with a little left-light bias
-        const top = colTop[x], bot = colBot[x];
-        const t = bot > top ? (y - top) / (bot - top) : 0.5;
-        v = 1.02 - t * 0.95 - (x / W) * 0.1;
-        out.px[i] = BODY[P.ditherIndex(v, BODY.length, x, y, 0.35)];
+        const t = bot[x] > top[x] ? (y - top[x]) / (bot[x] - top[x]) : 0.4;
+        const v = 0.92 - t * 0.8;
+        out.px[i] = BODY[P.ditherIndex(v, BODY.length, x, y, 0.3)];
       } else if (m === 2) {
-        // glass: dark at the top edge, bright reflection lower-left
-        const t = (y - 8) / 6;
-        v = 0.15 + t * 0.75 - (x - 39) / 12 * 0.25;
-        out.px[i] = GLASS[P.ditherIndex(v, GLASS.length, x, y, 0.3)];
+        // glass: deep at the top, lighter toward the sill
+        const t = Math.max(0, Math.min(1, (y - 8) / 8));
+        out.px[i] = GLASS[P.ditherIndex(0.08 + t * 0.74, GLASS.length, x, y, 0.3)];
       } else if (m === 3) {
-        // accent: flat two-tone band (top row lit, bottom row shaded) — no dither on paint
-        const top = y === 15 || y === 18;
-        out.px[i] = ACCENT[top ? 2 : 1];
+        // accent: flat two-tone (upper row lit, lower row base)
+        const isTop = mat[(y - 1) * W + x] !== 3;
+        out.px[i] = ACCENT[isTop ? 2 : 1];
       } else {
-        const t = (y - 29) / 6;
-        v = 0.9 - t * 0.7;
-        out.px[i] = SKID[P.ditherIndex(v, SKID.length, x, y, 0.35)];
+        const isTop = mat[(y - 1) * W + x] !== 4;
+        out.px[i] = DARK[isTop ? 2 : 1];
       }
     }
   }
 
-  // Rim light: one ramp step on edges facing top-left (Codixel rimLight).
+  // glass glint pixels
+  for (const [x, y] of GLINTS) if (mat[y * W + x] === 2) out.px[y * W + x] = P.col(GLINT);
+
+  // body rim light on edges facing top-left (Codixel rimLight)
   const bodyOnly = new P.Buf(W, H);
-  bodyOnly.px.set(out.px);
+  for (let i = 0; i < W * H; i++) if (mat[i] === 1) bodyOnly.px[i] = out.px[i];
   const rim = P.rimLight(bodyOnly, BODY, { dir: [-1, -1], steps: 1 });
-  for (let i = 0; i < W * H; i++) if (mat[i] === 1) bodyOnly.px[i] = rim.px[i];
+  for (let i = 0; i < W * H; i++) if (mat[i] === 1) out.px[i] = rim.px[i];
 
-  let finished = P.outline(bodyOnly, OUTLINE);
+  // outline -> 58x28
+  let sprite = P.outline(out, OUTLINE);
 
-  // Final silhouette pass: fill 1px crevices with the outline colour and drop
-  // single-pixel protrusions so P.edgeCheck reports no nubs, strips or holes.
-  const W2 = finished.w, H2 = finished.h;
+  // silhouette cleanup: fill 1px crevices with outline colour, drop 1px nubs
+  const W2 = sprite.w, H2 = sprite.h;
   const solid = (b, x, y) => x >= 0 && y >= 0 && x < W2 && y < H2 && b.px[y * W2 + x] >>> 24 ? 1 : 0;
   for (let pass = 0; pass < 4; pass++) {
     const b = new P.Buf(W2, H2);
-    b.px.set(finished.px);
+    b.px.set(sprite.px);
     let changed = 0;
     for (let y = 0; y < H2; y++)
       for (let x = 0; x < W2; x++) {
-        const s = solid(finished, x, y);
-        const n = solid(finished, x - 1, y) + solid(finished, x + 1, y) + solid(finished, x, y - 1) + solid(finished, x, y + 1);
+        const s = solid(sprite, x, y);
+        const n = solid(sprite, x - 1, y) + solid(sprite, x + 1, y) + solid(sprite, x, y - 1) + solid(sprite, x, y + 1);
         if (s && n <= 1) { b.px[y * W2 + x] = 0; changed++; }
         else if (!s && n >= 3 && x > 0 && y > 0 && x < W2 - 1 && y < H2 - 1) { b.px[y * W2 + x] = P.col(OUTLINE); changed++; }
       }
-    finished = b;
+    sprite = b;
     if (!changed) break;
   }
-  return { sprite: finished, low, mat };
+  return { sprite, mat };
 }
 
-module.exports = { svgPathsToPolygons, rasterize, coverageMask, cleanMask, buildMask, buildSprite, BODY, GLASS, ACCENT, SKID, OUTLINE };
-
-// Rotor mast base in the finished 56x36 sprite (sprite pixels from top-left).
-const ANCHOR = { x: 39, y: 8 };
-const HITBOX = { x: 4, y: 1, w: 49, h: 34 };
+// Rotor mast base: grid (28..29, 3) -> +1 for the outline pass -> (29, 4).
+const ANCHOR = { x: 29, y: 4 };
 
 function writeOutputs() {
   fs.mkdirSync(OUT, { recursive: true });
-  const { sprite } = buildSprite();
+  const { sprite, mat } = buildSprite();
   P.save(sprite, path.join(OUT, "heli-base.png"));
+  const b = P.bounds(sprite);
   const manifest = {
     version: 1,
     scale: 3,
@@ -279,21 +168,32 @@ function writeOutputs() {
         w: sprite.w,
         h: sprite.h,
         anchor: ANCHOR,
-        hitbox: HITBOX,
+        hitbox: { x: b.x, y: b.y, w: b.w, h: b.h },
         colors: P.colorCount(sprite).length,
       },
     },
   };
   fs.writeFileSync(path.join(OUT, "manifest.json"), JSON.stringify(manifest, null, 2) + "\n");
-  return { sprite, manifest };
+  return { sprite, manifest, mat };
 }
+
+module.exports = { W, H, ROWS, PILLAR, GLINTS, parseGrid, buildSprite, ANCHOR, BODY, GLASS, ACCENT, DARK, OUTLINE };
 
 if (require.main === module) {
   fs.mkdirSync(TMP, { recursive: true });
-  const { sprite, manifest } = writeOutputs();
+  const { sprite, mat } = writeOutputs();
   P.save(sprite.scaled(6), path.join(TMP, "_sprite-6x.png"));
+  P.save(sprite.scaled(3), path.join(TMP, "_sprite-3x.png"));
   const ec = P.edgeCheck(sprite);
-  console.log("edgeCheck: nubs", ec.nubs.length, "strips", ec.strips.length, "holes", ec.holes.length);
+  console.log("sprite", sprite.w + "x" + sprite.h, "edgeCheck: nubs", ec.nubs.length, "strips", ec.strips.length, "holes", ec.holes.length);
   console.log("colors", P.colorCount(sprite).length);
-  console.log("wrote", path.relative(ROOT, path.join(OUT, "heli-base.png")), "and manifest.json", JSON.stringify(manifest));
+  if (process.argv.includes("--grid")) {
+    const chars = [".", "b", "g", "o", "s"];
+    console.log("    " + Array.from({ length: W }, (_, x) => String(x % 10)).join(""));
+    for (let y = 0; y < H; y++) {
+      let line = String(y).padStart(2) + "  ";
+      for (let x = 0; x < W; x++) line += chars[mat[y * W + x]];
+      console.log(line);
+    }
+  }
 }

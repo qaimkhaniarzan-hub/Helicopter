@@ -15,8 +15,8 @@ this sheet and must be produced through the Codixel pipeline in
 
 | Property | Value |
 |---|---|
-| Sprite canvas (base pixels) | 58 x 38 (56 x 36 body + 1 px outline each side) |
-| Screen scale | integer K = 3 (desktop pixels per sprite pixel) — 174 x 114 on screen |
+| Sprite canvas (base pixels) | 58 x 28 (56 x 26 design + 1 px outline each side) |
+| Screen scale | integer K = 3 (desktop pixels per sprite pixel) — 174 x 84 on screen |
 | Device-pixel scaling | renderer multiplies K by `devicePixelRatio` |
 | Anchor (sprite origin in render) | rotor mast base (hub), measured from the canvas top-left |
 | Collision / hit box | body rectangle excluding blades (generous for grabbing) |
@@ -59,7 +59,8 @@ this sheet and must be produced through the Codixel pipeline in
 
 ## Reference
 
-Side-view reference for the static sprite lives in `tools/art/refs/`.
-Provenance and licence go in `docs/CREDITS.md`. A reference without a
-compatible licence must not be used; if none is available, the sprite is
-authored procedurally from the rules above and marked as such in CREDITS.
+The sprite is a small hand-authored pixel design (Codixel: "characters drawn
+from scratch" work best from only a few pixels), kept as scanline spans in
+`tools/art/build-sprites.js`. The public-domain AS355 silhouette in
+`tools/art/refs/` was the first attempt's source and is kept for visual
+comparison only; provenance is in `docs/CREDITS.md`.
