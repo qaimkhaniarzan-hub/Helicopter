@@ -62,8 +62,24 @@ function checkFrames(name, entry) {
   if (entry.file) files.unshift(entry.file);
   if (!files.length) return bad("no frames listed");
   let good = 0;
-  for (const f of files) if (checkFile(name, f, entry.w, entry.h)) good++;
+  let clear = 0, semi = 0;
+  for (const f of files) {
+    const buf = checkFile(name, f, entry.w, entry.h);
+    if (buf) {
+      good++;
+      // FX frames are RGBA overlays: count clear and semi-transparent pixels.
+      for (let i = 0; i < buf.px.length; i++) {
+        const a = buf.px[i] >>> 24;
+        if (a === 0) clear++;
+        else if (a < 255) semi++;
+      }
+    }
+  }
   ok(`${good}/${files.length} frames valid`);
+  if (entry.translucent) {
+    if (!clear || !semi) bad(`translucent frames need clear and semi-transparent pixels (clear=${clear} semi=${semi})`);
+    else ok(`translucent: ${semi} semi-transparent px, ${clear} clear px`);
+  }
 }
 
 const manifestPath = path.join(OUT, "manifest.json");

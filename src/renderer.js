@@ -9,6 +9,9 @@
 //   tray's pause/resume freezes or resumes the simulation, and the tray's
 //   "Pilot with arrow keys" hands manual control to the keyboard until Esc,
 //   a click away, or toggling it off (then the autopilot resumes from here).
+// - Increment 7: skid gear compression on touchdown (a small visual spring on
+//   the body sprite driven by thrust and sink speed), a rotor-wash dust ring
+//   on the ground and softened exhaust smoke puffs, all from Codixel frames.
 
 const canvas = document.getElementById("stage");
 const ctx = canvas.getContext("2d");
@@ -29,6 +32,7 @@ const BLUR_ALPHA = 0.92;
 const HEADING_VX = 0.35; // m/s sideways speed needed to turn the nose around
 const SHADOW_ALT = 3.2; // m above the skid line for full shadow fade
 const PILOT_ARM_MS = 700; // ignore window blur this long after entering pilot mode
+const FX = CFG.FX; // visual effects tuning (skid sag, dust ring, exhaust smoke)
 
 // Arrow keys (plus WASD) in pilot mode.
 const PILOT_KEYS = {
@@ -50,6 +54,8 @@ const view = {
   blurTilt: null,
   rotor: null,
   shadow: null,
+  smoke: null,
+  dust: null,
 };
 
 let sim = null;
@@ -84,6 +90,13 @@ const pilot = {
   down: false,
   armAt: 0, // performance.now() after which losing focus exits pilot mode
 };
+
+// Visual effects state (renderer only, never read by the sim).
+const gear = { comp: 0, vel: 0 }; // skid suspension: compression in sprite px, px/s
+const dust = { playing: false, t: 0, dur: 1, strength: 0 }; // rotor-wash ground ring
+const smoke = { parts: [], emitAcc: 0 }; // exhaust puff trail
+let wasGrounded = false;
+let airVy = 0; // last vertical speed while airborne, for the touchdown kick
 
 function log(...args) {
   console.log("[heli] " + args.map((a) => (typeof a === "string" ? a : JSON.stringify(a))).join(" "));
@@ -134,15 +147,24 @@ async function loadSpriteSet(meta, alphaMin) {
   return { w: meta.w, h: meta.h, pivot: meta.pivot, step: meta.step, max: meta.max, imgs, masks };
 }
 
+// Plain frame-list sprite (no masks): used for the FX layers.
+async function loadFrameList(meta) {
+  const imgs = await Promise.all(meta.frames.map((f) => loadImage(spinAssetUrl(f))));
+  const pivot = meta.pivot || { x: Math.floor(meta.w / 2), y: Math.floor(meta.h / 2) };
+  return { w: meta.w, h: meta.h, pivot, imgs };
+}
+
 async function loadAssets(manifest) {
   const S = manifest.sprites;
   const r = S.rotor;
-  const [tilt, blurTilt, rest, blur, shadow, ...slow] = await Promise.all([
+  const [tilt, blurTilt, rest, blur, shadow, smokeSet, dustSet, ...slow] = await Promise.all([
     loadSpriteSet(S.heli_tilt, 128),
     loadSpriteSet(S.rotor_blur_tilt, 16),
     loadImage(spinAssetUrl(r.frames.rest)),
     loadImage(spinAssetUrl(r.frames.blur)),
     loadImage(spinAssetUrl(S.shadow.file)),
+    loadFrameList(S.smoke),
+    loadFrameList(S.dust_ring),
     ...r.frames.slow.map((f) => loadImage(spinAssetUrl(f))),
   ]);
   return {
@@ -158,6 +180,8 @@ async function loadAssets(manifest) {
       slow,
     },
     shadow: { w: S.shadow.w, h: S.shadow.h, img: shadow },
+    smokeSet,
+    dustSet,
   };
 }
 
@@ -166,6 +190,8 @@ function applyLoaded(assets) {
   view.blurTilt = assets.blurTilt;
   view.rotor = assets.rotor;
   view.shadow = assets.shadow;
+  view.smoke = assets.smokeSet;
+  view.dust = assets.dustSet;
 }
 
 // World metres <-> device pixels. K = device px per sprite px; 0.02 m per
@@ -362,6 +388,8 @@ function endGrab() {
   s.thrust = CFG.MASS * CFG.GRAVITY;
   s.grounded = y <= b.minY + 1e-9 && vy <= 0.01;
   s.auto = false;
+  wasGrounded = s.grounded;
+  airVy = s.vy;
 
   behaviour.resumeFromGrab();
   cur = { x: s.x, y: s.y, theta: s.theta, omega: s.omega };
@@ -542,6 +570,126 @@ function pilotInput() {
   };
 }
 
+// ------------------------------------------------------------- visual effects
+
+// Skid suspension: a damped spring in sprite pixels. On the ground the static
+// sag scales with how much of the weight the skids carry (thrust below
+// weight); a touchdown adds a velocity kick proportional to the sink speed,
+// so the body dips and settles visibly.
+function stepGear(dt, grounded, thrust) {
+  const load = grounded ? clamp(1 - thrust / (CFG.MASS * CFG.GRAVITY), 0, 1) : 0;
+  const eq = FX.skidSag * load;
+  gear.vel += (-FX.skidK * (gear.comp - eq) - FX.skidC * gear.vel) * dt;
+  gear.comp += gear.vel * dt;
+  if (gear.comp < 0) {
+    gear.comp = 0;
+    if (gear.vel < 0) gear.vel = 0;
+  }
+  if (gear.comp > FX.skidMax) {
+    gear.comp = FX.skidMax;
+    if (gear.vel > 0) gear.vel = 0;
+  }
+}
+
+// Rotor-wash strength at the ground: how low the craft is times how much air
+// the rotor is moving.
+function washAt(y, omega) {
+  const alt = y - CFG.SKID_DROP;
+  return clamp(1 - alt / FX.dustAlt, 0, 1) * clamp((omega - FX.dustOmega) / 16, 0, 1);
+}
+
+// Start (or restart) the ground dust ring: a quick, strong burst on touchdown,
+// or a slower loop while the rotor wash reaches the ground.
+function startDust(touch, sink, wash = 0) {
+  if (!view.dust) return;
+  dust.playing = true;
+  dust.t = 0;
+  if (touch) {
+    dust.dur = FX.dustTouchTime;
+    dust.strength = clamp(0.6 + sink * 0.5, 0.6, 1);
+  } else {
+    dust.dur = FX.dustRingTime;
+    dust.strength = 0.4 + 0.6 * clamp((wash - FX.dustWash) / 0.45, 0, 1);
+  }
+}
+
+function spawnSmoke(ix, iy, itheta, iomega) {
+  if (smoke.parts.length >= FX.smokeMax) return;
+  const E = FX.exhaust, m = CFG.M_PER_SPRITE_PX;
+  const c = Math.cos(itheta), s = Math.sin(itheta);
+  // Exhaust port: sprite offset mirrored by heading, then rotated with tilt.
+  const lx = heading * E.x * m, ly = -E.y * m;
+  const ox = lx * c - ly * s, oy = lx * s + ly * c;
+  // Jet leaves along the tail (-x in the body frame), mirrored and tilted.
+  const jet = FX.smokeVx * (0.65 + 0.5 * clamp(iomega / CFG.OMEGA_HOVER, 0, 1.2));
+  const bx = -heading * c, by = -heading * s;
+  const rnd = () => Math.random() * 2 - 1;
+  smoke.parts.push({
+    x: ix + ox + rnd() * 0.03,
+    y: iy + oy + rnd() * 0.02,
+    vx: bx * jet + rnd() * FX.smokeSpread,
+    vy: by * jet + FX.smokeVy + rnd() * FX.smokeSpread * 0.6,
+    age: 0,
+    life: FX.smokeLife * (0.75 + Math.random() * 0.5),
+  });
+}
+
+function stepSmoke(dt) {
+  const drag = Math.exp(-FX.smokeDrag * dt);
+  const parts = smoke.parts;
+  let n = 0;
+  for (let i = 0; i < parts.length; i++) {
+    const p = parts[i];
+    p.age += dt;
+    if (p.age >= p.life) continue;
+    p.vx *= drag;
+    // drift toward the warm-smoke terminal rise speed
+    p.vy = p.vy * drag + FX.smokeBuoyancy * (1 - drag);
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+    parts[n++] = p;
+  }
+  parts.length = n;
+}
+
+// Advance the visual effects one rendered frame (dt is wall-clock seconds).
+function updateFx(ix, iy, itheta, iomega, dt) {
+  // Dust ring: touchdown burst, then a loop whenever wash reaches the ground.
+  const wash = washAt(iy, iomega);
+  if (dust.playing) {
+    dust.t += dt;
+    if (dust.t >= dust.dur) {
+      if (wash >= FX.dustWash) startDust(false, 0, wash);
+      else {
+        dust.playing = false;
+        dust.t = 0;
+      }
+    }
+  } else if (wash >= FX.dustWash) {
+    startDust(false, 0, wash);
+  }
+
+  // Exhaust smoke: emission scales with rotor speed (power) and collective.
+  if (!grab.held && iomega > FX.smokeOmega) {
+    const power = clamp((iomega - FX.smokeOmega) / (CFG.OMEGA_HOVER - FX.smokeOmega), 0, 1.15);
+    const pitch = 0.55 + 0.45 * clamp(sim.state.u / 1.1, 0, 1);
+    smoke.emitAcc += FX.smokeRate * power * pitch * dt;
+    let guard = 0;
+    while (smoke.emitAcc >= 1 && guard++ < 4) {
+      smoke.emitAcc -= 1;
+      if (smoke.parts.length >= FX.smokeMax) {
+        smoke.emitAcc = 0;
+        break;
+      }
+      spawnSmoke(ix, iy, itheta, iomega);
+    }
+    if (smoke.emitAcc > 2) smoke.emitAcc = 2;
+  } else if (smoke.emitAcc > 0) {
+    smoke.emitAcc = Math.max(0, smoke.emitAcc - dt * 2);
+  }
+  stepSmoke(dt);
+}
+
 // ---------------------------------------------------------------- frame loop
 
 function frame(now) {
@@ -555,6 +703,9 @@ function frame(now) {
       prev = { ...cur };
       if (grab.held) {
         stepGrab(CFG.DT);
+        wasGrounded = false;
+        airVy = 0;
+        stepGear(CFG.DT, false, 0);
       } else {
         if (pilot.on) {
           const inp = pilotInput();
@@ -568,6 +719,18 @@ function frame(now) {
         cur.y = s.y;
         cur.theta = s.theta;
         cur.omega = s.omega;
+
+        // Touchdown: kick the skid gear and burst the dust ring (not at boot,
+        // when the parked craft first touches the skid line with the rotor off).
+        if (s.grounded && !wasGrounded) {
+          const sink = Math.max(0, -airVy);
+          gear.vel += sink * FX.skidKick;
+          if (s.omega > FX.dustOmega) startDust(true, sink);
+        } else if (!s.grounded) {
+          airVy = s.vy;
+        }
+        wasGrounded = s.grounded;
+        stepGear(CFG.DT, s.grounded, s.thrust);
       }
       acc -= CFG.DT;
       steps++;
@@ -589,6 +752,7 @@ function frame(now) {
     // pi, so slow frames are picked from |cos(phase)|).
     rotorPhase = (rotorPhase + iomega * dt) % (Math.PI * 2);
 
+    updateFx(ix, iy, itheta, iomega, dt);
     draw(ix, iy, itheta, iomega);
 
     // If the helicopter moves out from under a stationary hover cursor, drop
@@ -620,7 +784,13 @@ function frame(now) {
       grounded: grab.held ? false : s.grounded,
       heading,
       leg: bs.leg,
+      land: bs.mode === "landing" ? bs.landPhase : undefined,
       target: [+bs.targetX.toFixed(2), +bs.targetY.toFixed(2)],
+      fx: {
+        comp: +gear.comp.toFixed(2),
+        dust: dust.playing ? +(dust.t / dust.dur).toFixed(2) : -1,
+        smoke: smoke.parts.length,
+      },
     });
   }
   requestAnimationFrame(frame);
@@ -657,15 +827,56 @@ function drawShadow(x, y) {
   ctx.restore();
 }
 
+// Rotor-wash dust ring on the ground line, centred under the craft.
+function drawDust(x) {
+  if (!dust.playing || !view.dust) return;
+  const d = view.dust;
+  const f = Math.min(d.imgs.length - 1, Math.floor((dust.t / dust.dur) * d.imgs.length));
+  ctx.save();
+  ctx.globalAlpha = clamp(dust.strength, 0, 1);
+  ctx.translate(Math.round(x * view.pxPerM), canvas.height);
+  ctx.scale(view.K, view.K);
+  ctx.drawImage(d.imgs[f], -d.pivot.x, -d.pivot.y, d.w, d.h);
+  ctx.restore();
+}
+
+// Exhaust smoke puffs, drawn behind the fuselage so the trail emerges from
+// under the cowling and drifts back.
+function drawSmoke() {
+  const s = view.smoke;
+  if (!s || !smoke.parts.length) return;
+  const n = s.imgs.length;
+  for (const p of smoke.parts) {
+    const u = p.age / p.life;
+    const f = Math.min(n - 1, Math.floor(u * n));
+    // quick fade-in, long fade-out
+    const alpha = clamp(Math.min(1, p.age / 0.05) * (1 - Math.pow(u, 2.2)), 0, 1);
+    if (alpha <= 0.01) continue;
+    const px = Math.round(p.x * view.pxPerM);
+    const py = Math.round(canvas.height - p.y * view.pxPerM);
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.translate(px, py);
+    ctx.scale(view.K, view.K);
+    ctx.drawImage(s.imgs[f], -s.w / 2, -s.h / 2, s.w, s.h);
+    ctx.restore();
+  }
+}
+
 function draw(ix, iy, itheta, iomega) {
   ctx.clearRect(0, 0, canvas.width, canvas.height);
   if (!view.tilt) return;
 
   const K = view.K;
   const ax = Math.round(ix * view.pxPerM);
-  const ay = Math.round(canvas.height - iy * view.pxPerM);
+  const ayGround = Math.round(canvas.height - iy * view.pxPerM);
+  // Skid compression: the body (and rotor on its mast) dips toward the ground.
+  const bump = Math.round(gear.comp * K);
+  const ay = ayGround + bump;
 
   drawShadow(ix, iy);
+  drawDust(ix);
+  drawSmoke();
 
   const deg = tiltFrameDeg(itheta);
   const tiltFrame = view.tilt.imgs.get(String(deg));

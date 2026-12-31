@@ -50,6 +50,8 @@
       cycle: 0,
       targetX: sim.state.x,
       targetY: sim.state.y,
+      landPhase: "", // landing: "approach" -> "flare" -> "touchdown"
+      flareY: 0, // current descent aim point during approach/flare
     };
 
     function altRange() {
@@ -95,7 +97,34 @@
       const b = sim.bounds;
       st.targetX = clamp(sim.state.x + rand(-B.landDrift, B.landDrift), xLo, xHi);
       st.targetX = clamp(st.targetX, b.minX + 0.4, b.maxX - 0.4);
-      st.targetY = b.minY - B.touchdownPress;
+    }
+
+    // Point the autopilot at the pad and pick the landing phase from where
+    // the craft currently is. From cruise (`fromPad` false) it approaches a
+    // hover `flareAlt` above the pad, then flares down at `flareSink`. When
+    // taking over near the pad (`fromPad` true, manual control hand-back) it
+    // starts in the phase matching the current height: high -> approach,
+    // low -> flare from here, on the skids -> touchdown press.
+    function setupLanding(padX, fromPad) {
+      const s = sim.state, b = sim.bounds;
+      st.targetX = clamp(padX, b.minX + 0.4, Math.max(b.minX + 0.4, b.maxX - 0.4));
+      st.timer = 0;
+      const alt = s.y - b.minY;
+      if (!fromPad) {
+        st.landPhase = "approach";
+        st.flareY = b.minY + B.flareAlt;
+      } else if (s.grounded || alt <= 0.05) {
+        st.landPhase = "touchdown";
+        st.flareY = b.minY - B.touchdownPress;
+      } else if (alt <= B.flareAlt + 0.05) {
+        st.landPhase = "flare";
+        st.flareY = s.y;
+      } else {
+        st.landPhase = "approach";
+        st.flareY = b.minY + B.flareAlt;
+      }
+      st.targetY = st.flareY;
+      sim.setTarget(st.targetX, st.targetY);
     }
 
     function enter(mode) {
@@ -136,8 +165,7 @@
           sim.setGovernor(true);
           st.holding = false;
           pickLandingSpot();
-          st.timer = 0;
-          sim.setTarget(st.targetX, st.targetY);
+          setupLanding(st.targetX, false);
           break;
         case "spindown":
           s.auto = false;
@@ -212,15 +240,42 @@
 
         case "landing": {
           const b = sim.bounds;
-          // Keep the pad above the skid line while clamping within the screen.
-          st.targetX = clamp(st.targetX, b.minX + 0.4, b.maxX - 0.4);
-          st.targetY = b.minY - B.touchdownPress;
+          const ground = b.minY;
+          // Keep the pad inside the screen.
+          st.targetX = clamp(st.targetX, b.minX + 0.4, Math.max(b.minX + 0.4, b.maxX - 0.4));
+          if (st.landPhase === "approach") {
+            // Fly to a hover point flareAlt above the pad, come to rest there,
+            // then begin the flare.
+            st.flareY = ground + B.flareAlt;
+            const aligned =
+              s.grounded ||
+              (Math.abs(s.x - st.targetX) < B.flareAlignX &&
+                Math.abs(s.y - st.flareY) < B.flareAlignAlt &&
+                Math.hypot(s.vx, s.vy) < B.flareAlignSpeed);
+            if (aligned) {
+              st.landPhase = "flare";
+              st.flareY = Math.min(s.y, ground + B.flareAlt);
+            }
+          } else if (st.landPhase === "flare") {
+            // Lower the aim point at a steady flareSink until it sits
+            // touchdownPress below the skid line; the autopilot tracks it
+            // down and presses the skids onto the ground gently.
+            st.flareY = Math.max(ground - B.touchdownPress, st.flareY - B.flareSink * dt);
+            if (s.grounded) {
+              st.landPhase = "touchdown";
+              st.timer = 0;
+            }
+          } else {
+            // touchdown: keep pressing the skids while the settle timer runs.
+            st.flareY = ground - B.touchdownPress;
+          }
+          st.targetY = st.flareY;
           sim.setTarget(st.targetX, st.targetY);
           const settled =
             s.grounded &&
             Math.abs(s.vx) < B.settleHorizSpeed &&
             Math.abs(s.vy) < B.settleVertSpeed &&
-            Math.abs(s.y - b.minY) < 0.02;
+            Math.abs(s.y - ground) < 0.02;
           if (settled) {
             st.timer += dt;
             if (st.timer >= B.settleTime) enter("spindown");
@@ -246,7 +301,10 @@
       const b = sim.bounds;
       if (st.mode === "landing") {
         st.targetX = clamp(st.targetX, b.minX + 0.4, Math.max(b.minX + 0.4, b.maxX - 0.4));
-        st.targetY = b.minY - B.touchdownPress;
+        if (st.landPhase === "approach") st.flareY = b.minY + B.flareAlt;
+        else if (st.landPhase === "flare") st.flareY = clamp(st.flareY, b.minY - B.touchdownPress, b.minY + B.flareAlt);
+        else st.flareY = b.minY - B.touchdownPress;
+        st.targetY = st.flareY;
       } else if (st.mode === "takeoff" || (st.mode === "cruise" && !st.holding)) {
         const [xLo, xHi] = xRange();
         const [yLo, yHi] = altRange();
@@ -266,10 +324,7 @@
       const b = sim.bounds;
       if (s.y <= b.minY + 0.45 && Math.hypot(s.vx, s.vy) < 2.0) {
         enter("landing");
-        st.targetX = clamp(s.x, b.minX + 0.4, Math.max(b.minX + 0.4, b.maxX - 0.4));
-        st.targetY = b.minY - B.touchdownPress;
-        st.timer = 0;
-        sim.setTarget(st.targetX, st.targetY);
+        setupLanding(s.x, true);
       } else {
         enter("takeoff");
       }

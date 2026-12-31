@@ -1,6 +1,6 @@
 "use strict";
 
-// Codixel art pipeline — Increment 5/6: animation layers and tray icon.
+// Codixel art pipeline — Increment 5/6/7: animation layers, tray icon, FX.
 //
 // Builds on the base sprite from build-sprites.js:
 //  - heli-body.png            body + mast without main-rotor blades
@@ -13,6 +13,8 @@
 //  - rotor-blur-tilt-{...}.png blur disc baked through the same tilt rig
 //  - shadow.png               dithered ground shadow
 //  - tray-icon.png / @2x.png  16x16 / 32x32 mini helicopter for the tray
+//  - smoke-0..4.png           10x10 translucent exhaust puffs (5 frames)
+//  - dust-ring-0..5.png       96x26 translucent rotor-wash ground ring (6 frames)
 // and extends assets/generated/manifest.json with all of the above.
 // Run: node tools/art/build-anim.js
 
@@ -196,6 +198,109 @@ function shadowFrame() {
   return b;
 }
 
+// ---------------------------------------------------------------- FX frames
+// Effects are authored the same way as the shadow: procedural densities on a
+// small pixel grid, ordered Bayer dithering (P.bt / P.ditherIndex) for the
+// soft translucent edges, and Codixel hue ramps for the colours. Every frame
+// is RGBA with per-pixel alpha so the renderer can blit it straight over the
+// desktop.
+
+const SMOKE_W = 10, SMOKE_H = 10, SMOKE_N = 5;
+const DUST_W = 96, DUST_H = 26, DUST_N = 6;
+const DUST_PIVOT = { x: DUST_W / 2, y: DUST_H / 2 };
+
+// Cool grey exhaust smoke (cool shade, warm lit top) and warm ground dust.
+const SMOKE_RAMP = P.hueRamp(5, { hue: 214, shift: 26, sat: 0.14, satDrop: 0.06, light: [0.36, 0.94] });
+const DUST_RAMP = P.hueRamp(5, { hue: 34, shift: 18, sat: 0.32, satDrop: 0.14, light: [0.44, 0.9] });
+
+function rampRgba(ramp, idx, alpha) {
+  const [r, g, b] = P.unpack(ramp[idx]);
+  return rgba(r, g, b, alpha);
+}
+
+// One exhaust puff: a lumpy blob whose lobes turn slightly with age, growing
+// from 2.2 to 4.6 px radius while its opacity falls from 0.8 to 0.2. Pixels
+// are soft: alpha follows density and a Bayer threshold breaks up the rim
+// and mottles the body so it reads as smoke, not a rock.
+function smokeFrame(k) {
+  const b = new P.Buf(SMOKE_W, SMOKE_H);
+  const u = k / (SMOKE_N - 1);
+  const cx = SMOKE_W / 2 - 0.4 + Math.sin(k * 1.9) * 0.45;
+  const cy = SMOKE_H / 2 + Math.cos(k * 1.3) * 0.35;
+  const R = 2.2 + 2.4 * P.ease.out(u);
+  const A = P.lerp(0.8, 0.2, u);
+  for (let y = 0; y < SMOKE_H; y++) {
+    for (let x = 0; x < SMOKE_W; x++) {
+      const dx = x + 0.5 - cx, dy = y + 0.5 - cy;
+      const ang = Math.atan2(dy, dx);
+      const r = Math.hypot(dx, dy);
+      const Rl = R * (1 + 0.15 * Math.sin(3 * ang + 0.7 + k * 1.1) + 0.08 * Math.sin(5 * ang - k * 1.7));
+      const dens = 1 - r / Rl;
+      if (dens <= 0) continue;
+      const bt = P.bt(x + k * 2, y + k);
+      // Bayer-dithered rim: thin edges dissolve into sparse, faint pixels.
+      const cover = dens / 0.55;
+      if (cover < bt * 0.85) continue;
+      const core = P.clamp(dens / 0.8);
+      // Lit from the top-left, shaded bottom-right.
+      const lit = P.clamp(0.55 - ((dx + dy) / (Rl * 1.55)) * 0.7);
+      const idx = P.ditherIndex(P.lerp(0.18, 0.9, lit), SMOKE_RAMP.length, x + k, y, 0.45);
+      const fleck = bt > 0.5 && dens < 0.55 ? 0.65 : 1;
+      const alpha = Math.round(255 * P.clamp(A * (0.3 + 0.7 * core) * fleck * (0.55 + 0.45 * P.clamp(cover))));
+      if (alpha > 0) b.px[y * SMOKE_W + x] = rampRgba(SMOKE_RAMP, idx, alpha);
+    }
+  }
+  return b;
+}
+
+// One rotor-wash dust ring: an ellipse on the ground plane expanding from
+// rx 9 to 42 px (ry = rx / 4) while thinning and fading (alpha 0.74 -> 0.18).
+// The leading edge is ragged and clumped into angular lobes, a sparse
+// Bayer-dithered wake trails inward, and loose flecks scatter just outside.
+function dustFrame(k) {
+  const b = new P.Buf(DUST_W, DUST_H);
+  const u = k / (DUST_N - 1);
+  const cx = DUST_W / 2, cy = DUST_H / 2;
+  const rx = P.lerp(9, 42, P.ease.out(u));
+  const ry = rx * 0.25;
+  const A = P.lerp(0.74, 0.18, u);
+  for (let y = 0; y < DUST_H; y++) {
+    for (let x = 0; x < DUST_W; x++) {
+      const nx = (x + 0.5 - cx) / rx, ny = (y + 0.5 - cy) / ry;
+      const rr = Math.hypot(nx, ny);
+      if (rr > 1.14 || rr < 0.34) continue;
+      const ang = Math.atan2(ny, nx);
+      // ragged leading edge and an uneven trailing tail, rotating with age
+      const edge = 1 + 0.075 * Math.sin(5 * ang + 0.8 + k * 0.9) + 0.04 * Math.sin(9 * ang - k * 1.4);
+      const inner = 0.52 + 0.12 * Math.sin(3 * ang - k * 0.7);
+      if (rr > edge) {
+        // loose grit kicked just ahead of the front: a few dithered flecks
+        if (rr > edge + 0.1) continue;
+        if (P.noise(x * 0.7, y * 0.9, k * 3 + 1) < 0.62) continue;
+        if (P.bt(x + k, y + k * 3) > 0.3) continue;
+        const idx = P.ditherIndex(0.55, DUST_RAMP.length, x, y + k, 0.4);
+        b.px[y * DUST_W + x] = rampRgba(DUST_RAMP, idx, Math.round(255 * A * 0.45));
+        continue;
+      }
+      if (rr < inner) continue;
+      const tb = (rr - inner) / (edge - inner); // 0 trailing -> 1 leading
+      // clumps: a few bright angular lobes around the ring, thinner between
+      const clump = 0.58 + 0.42 * Math.pow(0.5 + 0.5 * Math.sin(4 * ang + 1.1 + k * 1.6), 1.5) * (0.7 + 0.3 * Math.sin(7 * ang - k * 0.8));
+      const dens = Math.pow(tb, 0.7) * (1 - P.clamp((tb - 0.72) / 0.28)) * clump;
+      if (dens <= 0.015) continue;
+      // Bayer-dithered flecks: thin dust breaks up into sparse pixels.
+      const cover = dens / 0.5;
+      if (cover < P.bt(x + k * 3, y + k * 2)) continue;
+      // Sunlit top of each puff lighter than the underside.
+      const lit = P.clamp(0.58 - ny * 0.55 - nx * 0.14);
+      const idx = P.ditherIndex(P.lerp(0.14, 0.9, lit), DUST_RAMP.length, x + k, y + k, 0.4);
+      const alpha = Math.round(255 * P.clamp(A * (0.3 + 0.7 * dens) * (0.5 + 0.5 * P.clamp(cover))));
+      if (alpha > 0) b.px[y * DUST_W + x] = rampRgba(DUST_RAMP, idx, alpha);
+    }
+  }
+  return b;
+}
+
 function writeAll() {
   fs.mkdirSync(OUT, { recursive: true });
   fs.mkdirSync(TMP, { recursive: true });
@@ -221,6 +326,17 @@ function writeAll() {
   const tray = buildTrayIcon();
   P.save(tray.icon, path.join(OUT, "tray-icon.png"));
   P.save(tray.hi, path.join(OUT, "tray-icon@2x.png"));
+
+  const smokeFiles = [];
+  for (let k = 0; k < SMOKE_N; k++) {
+    P.save(smokeFrame(k), path.join(OUT, `smoke-${k}.png`));
+    smokeFiles.push(`smoke-${k}.png`);
+  }
+  const dustFiles = [];
+  for (let k = 0; k < DUST_N; k++) {
+    P.save(dustFrame(k), path.join(OUT, `dust-ring-${k}.png`));
+    dustFiles.push(`dust-ring-${k}.png`);
+  }
 
   const manifestPath = path.join(OUT, "manifest.json");
   const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
@@ -265,12 +381,54 @@ function writeAll() {
     at2x: "tray-icon@2x.png",
     colors: P.colorCount(tray.icon).length,
   };
+  manifest.sprites.smoke = {
+    w: SMOKE_W,
+    h: SMOKE_H,
+    pivot: { x: SMOKE_W / 2, y: SMOKE_H / 2 },
+    frames: smokeFiles,
+    translucent: true,
+  };
+  manifest.sprites.dust_ring = {
+    w: DUST_W,
+    h: DUST_H,
+    pivot: DUST_PIVOT,
+    frames: dustFiles,
+    translucent: true,
+    ground: true, // drawn anchored on the ground line, expanding sideways
+  };
   fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + "\n");
 
-  return { body, base: base.sprite, tiltFrames, blurTiltFrames, rest, slow: slow.length, blur, shadow, tray };
+  return {
+    body,
+    base: base.sprite,
+    tiltFrames,
+    blurTiltFrames,
+    rest,
+    slow: slow.length,
+    blur,
+    shadow,
+    tray,
+    smokeFiles,
+    dustFiles,
+  };
 }
 
-module.exports = { tiltName, tiltSuffix, rotorFrame, rotorBlurFrame, shadowFrame, buildTrayIcon, buildBlurLadder, TILT_PIVOT, ROTOR_PIVOT };
+module.exports = {
+  tiltName,
+  tiltSuffix,
+  rotorFrame,
+  rotorBlurFrame,
+  shadowFrame,
+  smokeFrame,
+  dustFrame,
+  buildTrayIcon,
+  buildBlurLadder,
+  TILT_PIVOT,
+  ROTOR_PIVOT,
+  DUST_PIVOT,
+  SMOKE_N,
+  DUST_N,
+};
 
 if (require.main === module) {
   const r = writeAll();
@@ -287,5 +445,26 @@ if (require.main === module) {
   P.save(P.sheet(rot, { cols: 3, gap: 6, bg: [26, 28, 36], check: [48, 52, 64], labelScale: 1 }), path.join(TMP, "_rotor-sheet.png"));
   P.save(r.tray.icon.scaled(8), path.join(TMP, "_tray-icon-8x.png"));
   P.save(r.tray.hi.scaled(4), path.join(TMP, "_tray-icon-2x-4x.png"));
-  console.log("wrote body", r.body.w + "x" + r.body.h, "tilts", Object.keys(r.tiltFrames).length, "rotor frames", r.slow + 2, "shadow", r.shadow.w + "x" + r.shadow.h, "tray icon", r.tray.icon.w + "x" + r.tray.icon.h);
+  // FX review sheet: dust rings at 3x and smoke puffs at 8x on a dark checker.
+  const fx = [];
+  for (const f of r.dustFiles) fx.push({ buf: P.load(path.join(OUT, f)), label: f.replace("dust-ring-", "dust ").replace(".png", ""), scale: 3 });
+  fx.push({ buf: new P.Buf(1, 1), label: "", scale: 1 });
+  for (const f of r.smokeFiles) fx.push({ buf: P.load(path.join(OUT, f)), label: f.replace("smoke-", "smoke ").replace(".png", ""), scale: 8 });
+  P.save(P.sheet(fx, { cols: 6, gap: 6, bg: [26, 28, 36], check: [44, 48, 60], labelScale: 1 }), path.join(TMP, "_fx-sheet.png"));
+  console.log(
+    "wrote body",
+    r.body.w + "x" + r.body.h,
+    "tilts",
+    Object.keys(r.tiltFrames).length,
+    "rotor frames",
+    r.slow + 2,
+    "shadow",
+    r.shadow.w + "x" + r.shadow.h,
+    "tray icon",
+    r.tray.icon.w + "x" + r.tray.icon.h,
+    "smoke",
+    r.smokeFiles.length,
+    "dust rings",
+    r.dustFiles.length
+  );
 }

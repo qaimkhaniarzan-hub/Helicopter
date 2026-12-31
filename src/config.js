@@ -63,6 +63,14 @@
       cruiseAltMin: 1.5, // m above the skid line
       landDrift: 1.8, // m, max horizontal offset of the landing spot
       touchdownPress: 0.12, // m the autopilot aims below the skid line to settle
+      // Landing sequence: approach a hover `flareAlt` above the pad, then
+      // flare: the aim point descends at `flareSink` down to touchdownPress
+      // below the skid line for a gentle, no-bounce touchdown.
+      flareAlt: 0.55, // m above the skid line, hover point over the pad
+      flareSink: 0.36, // m/s descent rate of the aim point during the flare
+      flareAlignX: 0.2, // m horizontal error to start the flare
+      flareAlignAlt: 0.1, // m vertical error to start the flare
+      flareAlignSpeed: 0.35, // m/s speed to start the flare
       settleTime: 0.6, // s grounded and slow before spool-down
       settleHorizSpeed: 0.3, // m/s
       settleVertSpeed: 0.25, // m/s
@@ -94,6 +102,38 @@
       maxSink: 1.8, // m/s vertical speed target at full down
       kdVel: 3.0, // 1/s, vertical velocity damping (altitude hold at neutral)
       maxAccel: 5.0, // m/s^2 vertical acceleration clamp
+    },
+
+    // Visual effects (renderer only; they never feed back into the flight
+    // model). Skid compression is a small spring on the body sprite, dust is
+    // a rotor-wash ring on the ground, smoke is a puff particle trail from the
+    // exhaust. Frames are built by tools/art/build-anim.js.
+    FX: {
+      // Skid gear sag/compression (sprite px, px/s). Static sag applies while
+      // the skids carry the weight (grounded, thrust below weight); touchdown
+      // sink speed kicks the spring.
+      skidSag: 0.45, // px
+      skidKick: 0.3, // px per m/s of touchdown sink speed
+      skidMax: 1.1, // px
+      skidK: 900, // 1/s^2 (natural frequency 30 rad/s)
+      skidC: 30, // 1/s (damping ratio 0.5)
+      // Rotor-wash dust ring.
+      dustAlt: 0.65, // m above the skid line where wash dust starts
+      dustOmega: 14, // rad/s minimum rotor speed for wash
+      dustWash: 0.35, // wash strength at which the ring plays
+      dustRingTime: 0.65, // s for one ring expansion (hover wash)
+      dustTouchTime: 0.5, // s for the touchdown burst ring
+      // Exhaust smoke puffs.
+      smokeOmega: 12, // rad/s minimum rotor speed to emit
+      smokeRate: 9, // puffs/s at full rotor speed
+      smokeLife: 0.95, // s
+      smokeMax: 48, // particle cap
+      smokeVx: 1.5, // m/s exhaust jet backwards along the body axis
+      smokeVy: -0.45, // m/s initial downward kick into the rotor wash
+      smokeDrag: 2.2, // 1/s velocity damping
+      smokeBuoyancy: 0.5, // m/s terminal rise of warm smoke
+      smokeSpread: 0.45, // m/s random spread on spawn
+      exhaust: { x: -5, y: 5 }, // sprite px from the mast-base anchor (y down)
     },
 
     // Optional gust field (off by default; deterministic, no RNG)

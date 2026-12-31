@@ -117,6 +117,40 @@
       "h": 16,
       "at2x": "tray-icon@2x.png",
       "colors": 9
+    },
+    "smoke": {
+      "w": 10,
+      "h": 10,
+      "pivot": {
+        "x": 5,
+        "y": 5
+      },
+      "frames": [
+        "smoke-0.png",
+        "smoke-1.png",
+        "smoke-2.png",
+        "smoke-3.png",
+        "smoke-4.png"
+      ],
+      "translucent": true
+    },
+    "dust_ring": {
+      "w": 96,
+      "h": 26,
+      "pivot": {
+        "x": 48,
+        "y": 13
+      },
+      "frames": [
+        "dust-ring-0.png",
+        "dust-ring-1.png",
+        "dust-ring-2.png",
+        "dust-ring-3.png",
+        "dust-ring-4.png",
+        "dust-ring-5.png"
+      ],
+      "translucent": true,
+      "ground": true
     }
   }
 }
