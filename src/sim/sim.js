@@ -1,0 +1,156 @@
+(function (root, factory) {
+  if (typeof module === "object" && module.exports) module.exports = factory(require("../config.js"));
+  else root.HeliSim = factory(root.HeliConfig);
+})(typeof globalThis !== "undefined" ? globalThis : this, function (CFG) {
+  "use strict";
+
+  // Fixed-step rigid-body flight model (docs/PHYSICS.md).
+  // World: x right (m), y up (m). Ground plane at y = 0.
+  // State position (x, y) is the rotor mast base (sprite anchor); the skids
+  // touch the ground when y == SKID_DROP.
+  //
+  // Rotor: governed RPM, first-order spool lag (TAU_SPINUP / TAU_SPINDOWN).
+  // Thrust: T = kT * omega^2 * u, u = collective pitch (first-order lag),
+  //         kT = m*g / OMEGA_HOVER^2, so u = 1, omega = OMEGA_HOVER holds hover.
+  // Tilt theta: + = nose up. Thrust acts along the rotor axis:
+  //   F = T * (-sin theta, cos theta). Nose-down (theta < 0) pushes right.
+
+  const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+
+  function createSim(opt = {}) {
+    const c = Object.assign({}, CFG, opt.config || {});
+    const kT = (c.MASS * c.GRAVITY) / (c.OMEGA_HOVER * c.OMEGA_HOVER);
+    const kx = 0.5 * c.RHO * c.CD_A_X;
+    const ky = 0.5 * c.RHO * c.CD_A_Y;
+
+    const bounds = Object.assign(
+      { minX: 0.6, maxX: 10, minY: c.SKID_DROP, maxY: 8 },
+      opt.bounds || {}
+    );
+
+    const auto = opt.auto !== false;
+    const state = {
+      t: 0,
+      x: opt.x ?? (bounds.minX + bounds.maxX) / 2,
+      y: opt.y ?? c.SKID_DROP,
+      vx: opt.vx ?? 0,
+      vy: opt.vy ?? 0,
+      theta: opt.theta ?? 0, // actual tilt (rad)
+      thetaCmd: opt.theta ?? 0,
+      omega: opt.omega ?? 0, // rotor speed (rad/s)
+      omegaCmd: auto ? c.OMEGA_HOVER : opt.omegaCmd ?? opt.omega ?? 0,
+      u: opt.u ?? (auto ? 0 : 1), // collective pitch factor
+      uCmd: opt.u ?? (auto ? 0 : 1),
+      thrust: 0, // N
+      grounded: false,
+      auto,
+      target: {
+        x: opt.target?.x ?? bounds.minX + 0.2,
+        y: opt.target?.y ?? bounds.minY + 1.5,
+      },
+    };
+
+    const sim = {
+      config: c,
+      kT,
+      kx,
+      ky,
+      bounds,
+      state,
+      setBounds(b) {
+        Object.assign(bounds, b);
+      },
+      setTarget(x, y) {
+        state.target.x = x;
+        state.target.y = Math.max(y, c.SKID_DROP);
+      },
+      // Direct control (auto = false): collective pitch + attitude command.
+      control(uCmd, thetaCmd) {
+        state.uCmd = clamp(uCmd, 0, c.COLLECTIVE_MAX);
+        state.thetaCmd = clamp(thetaCmd, -c.MAX_TILT, c.MAX_TILT);
+      },
+      step(dt = c.DT) {
+        step(dt);
+        return state;
+      },
+    };
+
+    // Autopilot: position error -> desired velocity -> desired acceleration ->
+    // (tilt, vertical thrust demand) -> (thetaCmd, uCmd).
+    function autoPilot() {
+      const A = c.AUTO;
+      const tx = state.target.x - state.x;
+      const ty = state.target.y - state.y;
+      const dvx = clamp(tx * A.kpPos, -A.maxSpeed, A.maxSpeed);
+      const dvy = clamp(ty * A.kpPos, -A.maxSink, A.maxClimb);
+      let ax = (dvx - state.vx) * A.kdVel;
+      let ay = (dvy - state.vy) * A.kdVel;
+      const am = Math.hypot(ax, ay);
+      if (am > A.maxAccel) {
+        ax *= A.maxAccel / am;
+        ay *= A.maxAccel / am;
+      }
+      // The rotor must at least support the craft: demand fy > 0.
+      const fy = Math.max(ay + c.GRAVITY, 1.0);
+      const theta = clamp(Math.atan2(-ax, fy), -c.MAX_TILT, c.MAX_TILT);
+      state.thetaCmd = theta;
+      // Collective: vertical demand / (cos theta * available rotor thrust).
+      const rotorT = kT * state.omega * state.omega;
+      const thrustReq = (c.MASS * fy) / Math.cos(theta);
+      state.uCmd = clamp(thrustReq / Math.max(rotorT, 1e-6), 0, c.COLLECTIVE_MAX);
+      state.omegaCmd = c.OMEGA_HOVER; // governor
+    }
+
+    function step(dt) {
+      const s = state;
+      if (s.auto) autoPilot();
+
+      // Attitude, rotor speed and collective actuator lags.
+      s.theta += (s.thetaCmd - s.theta) * (1 - Math.exp(-dt / c.TAU_TILT));
+      const tau = s.omegaCmd > s.omega ? c.TAU_SPINUP : c.TAU_SPINDOWN;
+      s.omega += (s.omegaCmd - s.omega) * (1 - Math.exp(-dt / tau));
+      s.u += (s.uCmd - s.u) * (1 - Math.exp(-dt / c.TAU_COLLECTIVE));
+      if (s.omega < 0) s.omega = 0;
+      if (s.u < 0) s.u = 0;
+
+      // Rotor thrust (quadratic in omega, linear in collective) and drag.
+      const T = kT * s.omega * s.omega * s.u;
+      s.thrust = T;
+      const speed = Math.hypot(s.vx, s.vy);
+      let axNet = (-Math.sin(s.theta) * T) / c.MASS - (kx * speed * s.vx) / c.MASS;
+      let ayNet = (Math.cos(s.theta) * T) / c.MASS - c.GRAVITY - (ky * speed * s.vy) / c.MASS;
+
+      if (c.WIND.enabled) {
+        const W = c.WIND;
+        axNet += W.amp * W.wx * Math.sin((s.t / W.px) * Math.PI * 2 + s.x * 0.3);
+        ayNet += W.amp * W.wy * Math.sin((s.t / W.py) * Math.PI * 2 + s.y * 0.2);
+      }
+
+      // Semi-implicit Euler.
+      s.vx += axNet * dt;
+      s.vy += ayNet * dt;
+      s.x += s.vx * dt;
+      s.y += s.vy * dt;
+      s.t += dt;
+
+      // Ground contact: normal impulse + Coulomb-like friction.
+      if (s.y <= c.SKID_DROP) {
+        s.y = c.SKID_DROP;
+        if (s.vy < 0) s.vy = -s.vy < c.GROUND.impactSpeed ? 0 : -s.vy * c.GROUND.restitution;
+        s.vx *= Math.exp(-dt * c.GROUND.friction);
+        s.grounded = true;
+      } else {
+        s.grounded = false;
+      }
+
+      // Soft world bounds: clamp and kill outward velocity.
+      if (s.x < bounds.minX) { s.x = bounds.minX; if (s.vx < 0) s.vx = 0; }
+      if (s.x > bounds.maxX) { s.x = bounds.maxX; if (s.vx > 0) s.vx = 0; }
+      if (s.y > bounds.maxY) { s.y = bounds.maxY; if (s.vy > 0) s.vy = 0; }
+    }
+
+    return sim;
+  }
+
+  return { createSim, clamp };
+});
