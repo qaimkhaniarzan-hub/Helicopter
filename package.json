@@ -1,0 +1,14 @@
+{
+  "name": "helidesk",
+  "version": "0.1.0",
+  "description": "A pixel-art helicopter desktop overlay with real flight physics.",
+  "main": "electron/main.js",
+  "private": true,
+  "scripts": {
+    "start": "electron ."
+  },
+  "license": "MIT",
+  "devDependencies": {
+    "electron": "^33.2.0"
+  }
+}
