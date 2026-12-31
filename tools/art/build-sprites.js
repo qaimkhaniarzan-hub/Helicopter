@@ -114,6 +114,29 @@ function flipX(buf) {
   return o;
 }
 
+function cleanMask(mask) {
+  // Removes 1px nubs and fills 1px holes until stable (Codixel silhouette rule).
+  const W = mask.w, H = mask.h;
+  const cur = new Uint8Array(W * H);
+  for (let i = 0; i < W * H; i++) cur[i] = mask.px[i] >>> 24 ? 1 : 0;
+  const g = (a, x, y) => (x < 0 || y < 0 || x >= W || y >= H ? 0 : a[y * W + x]);
+  for (let pass = 0; pass < 6; pass++) {
+    const next = cur.slice();
+    let changed = 0;
+    for (let y = 0; y < H; y++)
+      for (let x = 0; x < W; x++) {
+        const n = g(cur, x - 1, y) + g(cur, x + 1, y) + g(cur, x, y - 1) + g(cur, x, y + 1);
+        if (cur[y * W + x] && n <= 1) { next[y * W + x] = 0; changed++; }
+        else if (!cur[y * W + x] && n >= 3 && x > 0 && y > 0 && x < W - 1 && y < H - 1) { next[y * W + x] = 1; changed++; }
+      }
+    cur.set(next);
+    if (!changed) break;
+  }
+  const out = new P.Buf(W, H);
+  for (let i = 0; i < W * H; i++) if (cur[i]) out.px[i] = 0xffffffff;
+  return out;
+}
+
 // ------------------------------------------------------------------ palette
 
 // Codixel hue-shifted ramps (shadows drift cool, highlights warm).
@@ -132,7 +155,7 @@ function buildMask() {
   const raw = rasterize(polys, 4, 0xffffffff, 1.0);
   const rb = P.bounds(raw);
   const cropped = P.crop(raw, rb.x, rb.y, rb.w, rb.h);
-  const low = coverageMask(cropped, INNER_W, INNER_H, 0.3);
+  const low = cleanMask(coverageMask(cropped, INNER_W, INNER_H, 0.3));
   return flipX(low); // nose points right
 }
 
@@ -145,12 +168,13 @@ function materialMap(canvasMask) {
     for (let x = 0; x < W; x++) {
       if (!at(x, y)) continue;
       let m = 1;
-      // skid gear: lowest two bands plus the struts above them
+      // skid gear: the two bottom bands plus the struts and the upturned nose tip above them
       if (y >= 33) m = 4;
-      else if (y >= 29 && x >= 8 && x <= 23) m = 4;
-      // cabin glass: cockpit windscreen and door window, upper front
+      else if (y >= 29 && x >= 34 && x <= 42) m = 4;
+      else if (y >= 30 && x >= 44 && x <= 47) m = 4;
+      // cabin glass: cockpit windscreen, upper front
       if (y >= 8 && y <= 13 && x >= 39 && x <= 50) m = 2;
-      // orange accent: hoof stripe along the lower flank and the tail boom
+      // orange accent: stripe along the tail boom and along the lower flank
       if (m === 1 && y >= 18 && y <= 19 && x >= 22 && x <= 45) m = 3;
       if (m === 1 && y >= 15 && y <= 16 && x >= 4 && x <= 22) m = 3;
       mat[y * W + x] = m;
@@ -196,9 +220,9 @@ function buildSprite() {
         v = 0.15 + t * 0.75 - (x - 39) / 12 * 0.25;
         out.px[i] = GLASS[P.ditherIndex(v, GLASS.length, x, y, 0.3)];
       } else if (m === 3) {
-        const t = (y % 2) * 0.55 + (y - 15) * 0.04;
-        v = 0.25 + t;
-        out.px[i] = ACCENT[P.ditherIndex(v, ACCENT.length, x, y, 0.35)];
+        // accent: flat two-tone band (top row lit, bottom row shaded) — no dither on paint
+        const top = y === 15 || y === 18;
+        out.px[i] = ACCENT[top ? 2 : 1];
       } else {
         const t = (y - 29) / 6;
         v = 0.9 - t * 0.7;
@@ -213,20 +237,63 @@ function buildSprite() {
   const rim = P.rimLight(bodyOnly, BODY, { dir: [-1, -1], steps: 1 });
   for (let i = 0; i < W * H; i++) if (mat[i] === 1) bodyOnly.px[i] = rim.px[i];
 
-  const finished = P.outline(bodyOnly, OUTLINE);
+  let finished = P.outline(bodyOnly, OUTLINE);
+
+  // Final silhouette pass: fill 1px crevices with the outline colour and drop
+  // single-pixel protrusions so P.edgeCheck reports no nubs, strips or holes.
+  const W2 = finished.w, H2 = finished.h;
+  const solid = (b, x, y) => x >= 0 && y >= 0 && x < W2 && y < H2 && b.px[y * W2 + x] >>> 24 ? 1 : 0;
+  for (let pass = 0; pass < 4; pass++) {
+    const b = new P.Buf(W2, H2);
+    b.px.set(finished.px);
+    let changed = 0;
+    for (let y = 0; y < H2; y++)
+      for (let x = 0; x < W2; x++) {
+        const s = solid(finished, x, y);
+        const n = solid(finished, x - 1, y) + solid(finished, x + 1, y) + solid(finished, x, y - 1) + solid(finished, x, y + 1);
+        if (s && n <= 1) { b.px[y * W2 + x] = 0; changed++; }
+        else if (!s && n >= 3 && x > 0 && y > 0 && x < W2 - 1 && y < H2 - 1) { b.px[y * W2 + x] = P.col(OUTLINE); changed++; }
+      }
+    finished = b;
+    if (!changed) break;
+  }
   return { sprite: finished, low, mat };
 }
 
-module.exports = { svgPathsToPolygons, rasterize, coverageMask, buildMask, buildSprite, BODY, GLASS, ACCENT, SKID, OUTLINE };
+module.exports = { svgPathsToPolygons, rasterize, coverageMask, cleanMask, buildMask, buildSprite, BODY, GLASS, ACCENT, SKID, OUTLINE };
+
+// Rotor mast base in the finished 56x36 sprite (sprite pixels from top-left).
+const ANCHOR = { x: 39, y: 8 };
+const HITBOX = { x: 4, y: 1, w: 49, h: 34 };
+
+function writeOutputs() {
+  fs.mkdirSync(OUT, { recursive: true });
+  const { sprite } = buildSprite();
+  P.save(sprite, path.join(OUT, "heli-base.png"));
+  const manifest = {
+    version: 1,
+    scale: 3,
+    sprites: {
+      heli_base: {
+        file: "heli-base.png",
+        w: sprite.w,
+        h: sprite.h,
+        anchor: ANCHOR,
+        hitbox: HITBOX,
+        colors: P.colorCount(sprite).length,
+      },
+    },
+  };
+  fs.writeFileSync(path.join(OUT, "manifest.json"), JSON.stringify(manifest, null, 2) + "\n");
+  return { sprite, manifest };
+}
 
 if (require.main === module) {
   fs.mkdirSync(TMP, { recursive: true });
-  const { sprite, mat } = buildSprite();
+  const { sprite, manifest } = writeOutputs();
   P.save(sprite.scaled(6), path.join(TMP, "_sprite-6x.png"));
-  const chars = [".", "b", "g", "o", "s"];
-  for (let y = 0; y < WORLD_H; y++) {
-    let line = String(y).padStart(2) + " ";
-    for (let x = 0; x < WORLD_W; x++) line += chars[mat[y * WORLD_W + x]];
-    console.log(line);
-  }
+  const ec = P.edgeCheck(sprite);
+  console.log("edgeCheck: nubs", ec.nubs.length, "strips", ec.strips.length, "holes", ec.holes.length);
+  console.log("colors", P.colorCount(sprite).length);
+  console.log("wrote", path.relative(ROOT, path.join(OUT, "heli-base.png")), "and manifest.json", JSON.stringify(manifest));
 }

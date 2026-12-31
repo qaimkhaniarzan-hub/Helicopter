@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "scale": 3,
+  "sprites": {
+    "heli_base": {
+      "file": "heli-base.png",
+      "w": 58,
+      "h": 38,
+      "anchor": {
+        "x": 39,
+        "y": 8
+      },
+      "hitbox": {
+        "x": 4,
+        "y": 1,
+        "w": 49,
+        "h": 34
+      },
+      "colors": 14
+    }
+  }
+}

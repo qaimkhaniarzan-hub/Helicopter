@@ -15,8 +15,8 @@ this sheet and must be produced through the Codixel pipeline in
 
 | Property | Value |
 |---|---|
-| Sprite canvas (base pixels) | 56 x 36 |
-| Screen scale | integer K = 3 (desktop pixels per sprite pixel) — 168 x 108 on screen |
+| Sprite canvas (base pixels) | 58 x 38 (56 x 36 body + 1 px outline each side) |
+| Screen scale | integer K = 3 (desktop pixels per sprite pixel) — 174 x 114 on screen |
 | Device-pixel scaling | renderer multiplies K by `devicePixelRatio` |
 | Anchor (sprite origin in render) | rotor mast base (hub), measured from the canvas top-left |
 | Collision / hit box | body rectangle excluding blades (generous for grabbing) |

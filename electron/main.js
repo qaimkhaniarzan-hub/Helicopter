@@ -39,6 +39,10 @@ function createWindow() {
   win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   win.setIgnoreMouseEvents(true);
 
+  win.webContents.on("console-message", (_e, _level, message) => {
+    console.log(message);
+  });
+
   win.loadFile(path.join(__dirname, "..", "src", "index.html"));
   win.once("ready-to-show", () => win.show());
 }

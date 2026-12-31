@@ -24,4 +24,8 @@ under `assets/generated/` with a `manifest.json`.
 
 ## Scripts
 
-_This section is updated each time a new builder script is added._
+- `tools/art/build-sprites.js` (`npm run art`) — builds `assets/generated/heli-base.png`
+  (static base sprite) and `assets/generated/manifest.json` from the public-domain
+  AS355 silhouette reference. 58x38, 14 colours, anchor (38, 7), hitbox (4, 1, 49, 34).
+- `tools/art/checks.js` (`npm run art:check`) — validates the manifest and sprite
+  (size, colour count, dominant colour share, `P.edgeCheck`, anchor/hitbox bounds).
